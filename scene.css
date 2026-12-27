@@ -278,6 +278,17 @@ body{min-height:calc(var(--foreground-height) + var(--art-height) - 100svh);over
 :root.collage-loop-ready{--art-height:calc(2 * var(--collage-cycle-height) - var(--collage-overlap));overflow-anchor:none;overscroll-behavior-y:none}
 .scene-cycle{position:absolute;inset:0 0 auto;height:var(--collage-cycle-height);isolation:isolate;background:#1c0b1e;overflow:hidden}
 .scene-cycle-repeat{top:var(--collage-period);mask-image:linear-gradient(180deg,transparent,#000 var(--collage-overlap));-webkit-mask-image:linear-gradient(180deg,transparent,#000 var(--collage-overlap))}
+.baked-art-ready .scene-cycle{isolation:auto;background:transparent}
+.baked-art-ready .scene-cycle-repeat{mask-image:none;-webkit-mask-image:none}
+.baked-art-tile{position:absolute;left:0;width:100%;height:10%;display:block;overflow:hidden}
+.baked-art-tile img{width:100%;height:100%;max-width:none;display:block;object-fit:fill}
+.baked-art-ready .scene-cycle-repeat .baked-art-tile:first-child{mask-image:linear-gradient(180deg,transparent,#000 var(--collage-overlap));-webkit-mask-image:linear-gradient(180deg,transparent,#000 var(--collage-overlap))}
+/* Scrollbar remains native, but the two visual planes are independent of it. */
+.independent-scroll-ready{scroll-behavior:auto}
+.independent-scroll-ready .scene-scroll-track{position:fixed;inset:0;height:auto;overflow:hidden}
+.independent-scroll-ready .scene-art{position:absolute;inset:0 0 auto;will-change:transform}
+.independent-scroll-ready .page{position:fixed;inset:0 0 auto;will-change:transform}
+.viewport-windows{position:relative;z-index:5}
 .site-copyright{position:absolute;z-index:2;left:0;right:0;bottom:10px;text-align:center;font:400 14px Arial,Helvetica,sans-serif;color:#fff;text-shadow:0 1px 3px #000,0 0 5px #170b20;pointer-events:none;margin:0;padding:0 8px}
 .scene-original{position:absolute;inset:0 0 auto;height:var(--original-art-height);overflow:hidden}
 .scene-extension{position:absolute;top:var(--original-art-height);left:0;right:0;bottom:0;background:#1c0c20}
