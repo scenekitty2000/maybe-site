@@ -18,14 +18,23 @@
   let cycle = 0, foregroundLimit = 0, overlapSafe = 0;
   let foreground = 0, art = 0, laps = 0;
   let lastY = 0, viewport = 0;
-  let paintedForeground = null;
+  let paintedForeground = null, paintedTop = null;
   const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
   function paint() {
-    if (paintedForeground === foreground) return;
-    paintedForeground = foreground;
-    page.style.top = `${-foreground}px`;
-    artwork.style.transform = `translate3d(0, ${foreground}px, 0)`;
+    // While the artwork is at its start, native sticky positioning already
+    // follows the foreground scroll. Keep a constant sticky inset so the
+    // browser does not have to recalculate page layout on each scroll event.
+    const top = -(art === 0 ? foregroundLimit : foreground);
+    if (paintedTop !== top) {
+      paintedTop = top;
+      page.style.top = `${top}px`;
+    }
+    // Retain the original artwork compensation and reverse-scroll behavior.
+    if (paintedForeground !== foreground) {
+      paintedForeground = foreground;
+      artwork.style.transform = `translate3d(0, ${foreground}px, 0)`;
+    }
   }
 
   function rebase() {
