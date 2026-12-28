@@ -95,7 +95,7 @@
     close.addEventListener('click', () => toast.remove());
     body.addEventListener('click', () => { toast.remove(); openNotification(section, action); });
     setTimeout(() => toast.remove(), 12000);
-    if ('Notification' in window && Notification.permission === 'granted' && document.hidden) {
+    if ('Notification' in window && Notification.permission === 'granted') {
       try { const notification = new Notification(`punkch4t · ${title}`, {body: section === 'messages' ? 'You have a new private message.' : message}); notification.onclick = () => { window.focus(); openNotification(section, action); notification.close(); }; } catch (_) { /* In-page notifications remain available. */ }
     }
   }
@@ -361,11 +361,14 @@
 
   async function start() {
     if(started)return; started=true; content().hidden=false;
-    const enableNotifications = document.getElementById('ventEnableNotifications');
-    if ('Notification' in window && window.isSecureContext && Notification.permission === 'default') {
-      enableNotifications.hidden = false;
-      enableNotifications.addEventListener('click', async () => { const permission = await Notification.requestPermission(); enableNotifications.hidden = permission !== 'default'; });
-    }
+    document.getElementById('ventEnableNotifications')?.remove();
+    let notificationPermissionRequested = false;
+    document.addEventListener('click', event => {
+      if (!event.target.closest?.('[data-open-window="ivent"]')) return;
+      if (notificationPermissionRequested || !window.isSecureContext || !('Notification' in window) || Notification.permission !== 'default') return;
+      notificationPermissionRequested = true;
+      try { Promise.resolve(Notification.requestPermission()).catch(() => {}); } catch (_) { /* In-site alerts remain available. */ }
+    }, { capture: true });
     if(!window.VENT_CONFIG?.url || !window.VENT_CONFIG?.publishableKey || !window.supabase) {
       status('Not connected');
       authStatus('punkch4t will be available once the existing forum connection is linked.');
