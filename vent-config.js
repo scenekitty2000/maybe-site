@@ -1,3 +1,4 @@
-// Replace this file with the original vent-config.js from your existing website.
-// Keep the SAME Supabase project and public key so existing punkch4t accounts work.
-window.VENT_CONFIG = null;
+window.VENT_CONFIG = {
+  url: 'https://cshldedmuzgqvmyjkjaj.supabase.co',
+  publishableKey: 'sb_publishable_PquP6FiGTn27nDTSNCYIaA_kcVPi2bL'
+};
