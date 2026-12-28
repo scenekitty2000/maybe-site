@@ -18,11 +18,11 @@
     for (const [media, name] of [['(max-width: 650px)', 'mobile'], ['(min-aspect-ratio: 8/5)', 'wide']]) {
       const source = document.createElement('source');
       source.media = media;
-      source.srcset = `assets/baked/${name}-${i}.webp`;
+      source.srcset = `./${name}-${i}.webp`;
       tile.append(source);
     }
     const img = document.createElement('img');
-    img.src = `assets/baked/standard-${i}.webp`;
+    img.src = `./standard-${i}.webp`;
     img.alt = '';
     tile.append(img);
     original.append(tile);
