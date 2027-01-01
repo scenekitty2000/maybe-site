@@ -315,23 +315,26 @@
   }
 
   async function renderHome() {
-    currentView = { type: 'home' };
+    const view = { type: 'home' };currentView=view;
     status('Loading boards…');
     try{await loadCategories();}catch(error){return showError(error);}
     const [postsResult, repliesResult] = await Promise.all([
       db.from('posts').select('id,category_id,author_id,title,created_at,profiles!posts_author_id_fkey(username,avatar_path)').order('created_at', { ascending: false }),
       db.from('replies').select('id,post_id')
     ]);
+    if(currentView!==view)return;
     if (postsResult.error) return showError(postsResult.error);
     if (repliesResult.error) return showError(repliesResult.error);
     const posts = postsResult.data.filter(p=>!blocked.has(p.author_id));
     const replies = repliesResult.data;
-    content().innerHTML = `<div class="vent-board-head"><h2>Forum Index</h2><span>${posts.length} discussion${posts.length === 1 ? '' : 's'}</span></div><table class="vent-table"><thead><tr><th colspan="2">Board</th><th>Topics</th><th>Posts</th><th>Last post</th></tr></thead><tbody>${categories.map(category => {
+    content().innerHTML = `<div class="vent-board-head"><h2>Forum Index</h2><div class="vent-thread-tools"><span>${posts.length} discussion${posts.length === 1 ? '' : 's'}</span>${owner()?'<button class="vent-action" type="button" data-index-edit-boards>Edit boards</button><button class="vent-action" type="button" data-index-add-board>+ Add board</button>':''}</div></div><table class="vent-table"><thead><tr><th colspan="2">Board</th><th>Topics</th><th>Posts</th><th>Last post</th></tr></thead><tbody>${categories.map(category => {
       const boardPosts = posts.filter(post => post.category_id === category.id);
       const replyCount = replies.filter(reply => boardPosts.some(post => post.id === reply.post_id)).length;
       const latest = boardPosts[0];
       return `<tr><td class="vent-board-icon">▣</td><td><button data-category="${category.id}">${esc(category.name)}</button>${category.description?`<div class="vent-meta">${esc(category.description)}</div>`:''}</td><td>${boardPosts.length}</td><td>${boardPosts.length + replyCount}</td><td>${latest ? `${when(latest.created_at)}<div class="vent-meta">by <button data-profile="${latest.author_id}">${imageMarkup(latest.profiles?.avatar_path,true)}${esc(latest.profiles?.username || 'unknown')}</button></div>` : '—'}</td></tr>`;
     }).join('')}</tbody></table>`;
+    content().querySelector('[data-index-edit-boards]')?.addEventListener('click',()=>renderOwnerBoards());
+    content().querySelector('[data-index-add-board]')?.addEventListener('click',()=>renderOwnerBoards('new'));
     content().querySelectorAll('[data-category]').forEach(button => button.addEventListener('click', () => renderCategory(Number(button.dataset.category))));
     content().querySelectorAll('[data-profile]').forEach(button => button.addEventListener('click', event => { event.stopPropagation(); renderProfile(button.dataset.profile); }));
     status('Ready');
@@ -640,15 +643,18 @@
     });
   }
 
-  async function renderOwnerBoards(){
-    if(!owner())return;currentView={type:'ownerBoards'};
+  async function renderOwnerBoards(focusBoard=null){
+    if(!owner())return;const view={type:'ownerBoards'};currentView=view;
     try{await loadCategories();}catch(error){return showError(error);}
+    if(currentView!==view||!owner())return;
     const fields=board=>`<label>Board name<input name="name" required maxlength="60" value="${esc(board?.name||'')}"></label><label>Description<textarea name="description" maxlength="300">${esc(board?.description||'')}</textarea></label><label>Order<input type="number" name="sort" required step="1" min="-100000" max="100000" value="${board?.sort_order??categories.length*10}"></label>`;
-    content().innerHTML=`<div class="vent-board-head"><button class="vent-action" data-owner-back>‹ Owner panel</button><h2>Manage boards</h2></div><p class="vent-meta">Lower order numbers appear first. Only empty boards can be removed.</p><div class="vent-social-list">${categories.map(b=>`<form class="vent-report vent-owner-form" data-board-id="${b.id}">${fields(b)}<div class="vent-thread-tools"><button class="vent-action" type="submit">Save board</button><button class="vent-action" type="button" data-remove-board="${b.id}">Delete empty board</button></div></form>`).join('')}<form class="vent-report vent-owner-form" data-board-id=""><h3>New board</h3>${fields(null)}<button class="vent-action" type="submit">Create board</button></form></div>`;
+    content().innerHTML=`<div class="vent-board-head"><button class="vent-action" type="button" data-board-index>‹ Forum Index</button><h2>Edit boards</h2><button class="vent-action" type="button" data-owner-back>Owner panel</button></div><p class="vent-meta">Lower order numbers appear first. Only empty boards can be removed.</p><div class="vent-social-list"><form class="vent-report vent-owner-form" data-board-id=""><h3>Add a board</h3>${fields(null)}<button class="vent-action" type="submit">Create board</button></form>${categories.map(b=>`<form class="vent-report vent-owner-form" data-board-id="${b.id}"><h3>${esc(b.name)}</h3>${fields(b)}<div class="vent-thread-tools"><button class="vent-action" type="submit">Save board</button><button class="vent-action" type="button" data-remove-board="${b.id}">Delete empty board</button></div></form>`).join('')}</div>`;
     content().querySelector('[data-owner-back]').onclick=renderModeration;
+    content().querySelector('[data-board-index]').onclick=renderHome;
+    if(focusBoard==='new')content().querySelector('[data-board-id=""] input[name="name"]')?.focus();
     content().querySelectorAll('[data-board-id]').forEach(form=>form.onsubmit=async e=>{
       e.preventDefault();if(!owner())return;const button=form.querySelector('[type=submit]');if(button.disabled)return;button.disabled=true;
-      try{const r=await db.rpc('vent_save_board',{board_id:form.dataset.boardId?Number(form.dataset.boardId):null,board_name:form.elements.name.value,board_description:form.elements.description.value,board_order:Number(form.elements.sort.value)});if(r.error)throw r.error;await renderOwnerBoards();}catch(error){await ventMessage(error.message,'Could not save board');}finally{button.disabled=false;}
+      try{const r=await db.rpc('vent_save_board',{board_id:form.dataset.boardId?Number(form.dataset.boardId):null,board_name:form.elements.namedItem('name').value,board_description:form.elements.namedItem('description').value,board_order:Number(form.elements.namedItem('sort').value)});if(r.error)throw r.error;activity(form.dataset.boardId?'Board updated':'Board created','Your Forum Index has been updated.');await renderHome();}catch(error){await ventMessage(error.message,'Could not save board');}finally{button.disabled=false;}
     });
     content().querySelectorAll('[data-remove-board]').forEach(button=>button.onclick=async()=>{if(!owner()||!await ventConfirm('Delete this empty board?'))return;const r=await db.rpc('vent_remove_board',{board_id:Number(button.dataset.removeBoard)});if(r.error)return ventMessage(r.error.message);renderOwnerBoards();});
   }
