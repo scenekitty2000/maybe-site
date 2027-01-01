@@ -308,7 +308,7 @@
     if (query) request = request.or(`title.ilike.%${query.replace(/[%_,()]/g, '')}%,body.ilike.%${query.replace(/[%_,()]/g, '')}%`);
     const result = await request;
     if (result.error) return showError(result.error);
-    content().innerHTML = `<div class="vent-board-head"><div class="vent-breadcrumbs"><button data-home>Forum Index</button> » ${esc(category?.name || 'Search')}</div><button class="vent-action" data-compose>New Post</button></div><div class="vent-post-list">${result.data.length ? result.data.map(post => `<article class="vent-post-row"><div><button data-post="${post.id}">${post.is_locked ? '🔒 ' : ''}${esc(post.title)}</button><div class="vent-meta">by <button data-profile="${post.author_id}">${esc(post.profiles?.username || 'unknown')}</button> · ${when(post.created_at)}</div></div><div>${post.replies?.[0]?.count || 0} replies<br><span class="vent-meta">${post.likes?.[0]?.count || 0} likes</span></div><div class="vent-meta">updated<br>${when(post.updated_at)}</div></article>`).join('') : '<div class="vent-empty">No discussions here yet.</div>'}</div>`;
+    content().innerHTML = `<div class="vent-board-head"><div class="vent-breadcrumbs"><button data-home>Forum Index</button> » ${esc(category?.name || 'Search')}</div><button class="vent-action" data-compose>New Post</button></div><div class="vent-post-list vent-chan-list">${result.data.length ? result.data.map(post => `<article class="vent-post-row vent-chan-preview"><div class="vent-preview-info"><button class="vent-preview-title" data-post="${post.id}">${post.is_locked ? '🔒 ' : ''}${esc(post.title)}</button><div class="vent-meta"><button data-profile="${post.author_id}">${esc(post.profiles?.username || 'unknown')}</button> · No.P${post.id} · ${when(post.created_at)}</div><div class="vent-preview-body">${esc(post.body.slice(0,240))}${post.body.length > 240 ? '…' : ''}</div><div class="vent-preview-footer"><span class="vent-meta">${post.replies?.[0]?.count || 0} replies · ${post.likes?.[0]?.count || 0} likes</span><button data-post="${post.id}">[View thread]</button><span class="vent-meta">Updated ${when(post.updated_at)}</span></div></div></article>`).join('') : '<div class="vent-empty">No discussions here yet.</div>'}</div>`;
     content().querySelector('[data-home]').addEventListener('click', renderHome);
     content().querySelector('[data-compose]').addEventListener('click', openComposer);
     content().querySelectorAll('[data-post]').forEach(button => button.addEventListener('click', () => renderThread(Number(button.dataset.post))));
@@ -316,16 +316,32 @@
     status(`${result.data.length} discussion(s)`);
   }
 
-  function messageBlock(item, kind, original = false, canReply = false) {
-    const mine = session?.user.id === item.author_id;
-    return `<article class="vent-message"><aside class="vent-message-user"><button class="vent-user-link" data-profile="${item.author_id}">${esc(item.profiles?.username || 'unknown')}</button><div class="vent-meta">${esc(item.profiles?.role || 'member')}<br>${when(item.created_at)}</div></aside><div class="vent-message-body">${esc(item.body)}${item.is_edited ? '<div class="vent-meta">edited</div>' : ''}<footer>${original ? `<button class="vent-action" data-like="${item.id}">♥ Like (${item.likes?.[0]?.count || 0})</button>` : ''}${canReply ? `<button class="vent-action" data-reply-to="${original ? '' : item.id}" data-reply-name="${esc(item.profiles?.username || 'unknown')}">Reply</button>` : ''}${mine || staff() ? `<button class="vent-action" data-edit-${kind}="${item.id}">Edit</button><button class="vent-action" data-delete-${kind}="${item.id}">Delete</button>` : ''}<button class="vent-action" data-report-${kind}="${item.id}">Report</button>${original && staff() ? `<button class="vent-action" data-lock="${item.id}">${item.is_locked ? 'Unlock' : 'Lock'} thread</button>` : ''}</footer></div></article>`;
+  const postRef = (kind, id) => (kind === 'post' ? 'P' : 'R') + String(id);
+  const refLink = ref => `<button type="button" class="vent-quote-ref" data-jump-ref="${esc(ref)}">&gt;&gt;${esc(ref)}</button>`;
+  function formatPostBody(body, validRefs) {
+    return String(body ?? '').split('\n').map(line => {
+      const formatted = line.split(/(>>[PR]\d+\b)/gi).map(part => {
+        const ref = part.slice(2).toUpperCase();
+        return /^>>[PR]\d+$/i.test(part) && validRefs.has(ref) ? refLink(ref) : esc(part);
+      }).join('');
+      return /^>\s?[^>]/.test(line) ? `<span class="vent-greentext">${formatted}</span>` : formatted;
+    }).join('\n');
   }
 
-  function replyTree(replies, parentId = null, canReply = false) {
-    return replies.filter(reply => (reply.parent_reply_id ?? null) === parentId).map(reply => `<div class="vent-reply-node">${messageBlock(reply, 'reply', false, canReply)}${replyTree(replies, reply.id, canReply)}</div>`).join('');
+  function messageBlock(item, kind, original = false, canReply = false, context) {
+    const mine = session?.user.id === item.author_id;
+    const ref = postRef(kind, item.id);
+    const parent = original ? null : context.byRef.get(postRef('reply', item.parent_reply_id)) || context.op;
+    const parentRef = parent ? postRef(parent === context.op ? 'post' : 'reply', parent.id) : '';
+    const children = context.children.get(ref) || [];
+    const author = esc(item.profiles?.username || 'unknown');
+    return `<article class="vent-message vent-chan-post ${original ? 'vent-chan-op' : 'vent-chan-reply'}" id="vent-ref-${ref}" tabindex="-1"><header class="vent-chan-header"><button class="vent-user-link" data-profile="${item.author_id}">${author}</button>${original || item.author_id === context.op.author_id ? '<span class="vent-op-tag">OP</span>' : ''}${['admin','moderator'].includes(item.profiles?.role) ? `<span class="vent-role-tag">${esc(item.profiles.role)}</span>` : ''}<span class="vent-meta">${when(item.created_at)}</span><button type="button" class="vent-quote-ref vent-post-number" data-jump-ref="${ref}">No.${ref}</button>${item.is_edited ? '<span class="vent-meta">(edited)</span>' : ''}</header>${parent ? `<div class="vent-parent-ref">Replying to <span>${esc(parent.profiles?.username || 'unknown')}</span> ${refLink(parentRef)}</div>` : ''}<div class="vent-message-body"><div class="vent-post-text">${formatPostBody(item.body, context.validRefs)}</div>${children.length ? `<div class="vent-backrefs">Replies: ${children.map(refLink).join(' ')}</div>` : ''}<footer>${original ? `<button class="vent-action" data-like="${item.id}">♥ Like (${item.likes?.[0]?.count || 0})</button>` : ''}${canReply ? `<button class="vent-action" data-reply-to="${original ? '' : item.id}" data-reply-ref="${ref}" data-reply-name="${author}">Reply</button>` : ''}${mine || staff() ? `<button class="vent-action" data-edit-${kind}="${item.id}">Edit</button><button class="vent-action" data-delete-${kind}="${item.id}">Delete</button>` : ''}<button class="vent-action" data-report-${kind}="${item.id}">Report</button>${original && staff() ? `<button class="vent-action" data-lock="${item.id}">${item.is_locked ? 'Unlock' : 'Lock'} thread</button>` : ''}</footer></div></article>`;
   }
 
   async function renderThread(postId) {
+    const previous = currentView.type === 'thread' && String(currentView.postId) === String(postId) ? content().querySelector('#ventReplyForm') : null;
+    const draft = previous?.elements.body.value || '';
+    const draftTarget = previous?.dataset.replyRef || '';
     currentView = { type: 'thread', postId };
     status('Opening discussion…');
     const [postResult, repliesResult] = await Promise.all([
@@ -335,22 +351,69 @@
     if (postResult.error) return showError(postResult.error);
     if (repliesResult.error) return showError(repliesResult.error);
     const post = postResult.data;
+    if (currentView.type !== 'thread' || String(currentView.postId) !== String(postId)) return;
+    const replies = repliesResult.data;
+    const opRef = postRef('post', post.id);
+    const byRef = new Map([[opRef, post], ...replies.map(reply => [postRef('reply', reply.id), reply])]);
+    const children = new Map();
+    for (const reply of replies) {
+      const candidate = postRef('reply', reply.parent_reply_id);
+      const parent = byRef.has(candidate) ? candidate : opRef;
+      if (!children.has(parent)) children.set(parent, []);
+      children.get(parent).push(postRef('reply', reply.id));
+    }
+    const context = {op:post, byRef, children, validRefs:new Set(byRef.keys())};
     const canReply = Boolean(session && !post.is_locked);
-    content().innerHTML = `<div class="vent-board-head"><div class="vent-breadcrumbs"><button data-home>Forum Index</button> » <button data-category="${post.category_id}">Diary</button></div><span>${post.is_locked ? 'Locked' : 'Open'}</span></div><div class="vent-thread-title">${esc(post.title)}</div>${messageBlock(post, 'post', true, canReply)}<div class="vent-replies-tree">${replyTree(repliesResult.data, null, canReply)}</div>${post.is_locked ? '<div class="vent-empty">This discussion is locked.</div>' : session ? '<form class="vent-reply-form" id="ventReplyForm"><div class="vent-reply-heading"><b id="ventReplyHeading">Reply to the post</b><button class="vent-action" id="ventCancelReply" type="button" hidden>Cancel</button></div><textarea name="body" maxlength="5000" required></textarea><button class="vent-action" type="submit">Reply</button></form>' : '<div class="vent-empty">Log in above to reply.</div>'}`;
+    content().innerHTML = `<div class="vent-board-head"><div class="vent-breadcrumbs"><button data-home>Forum Index</button> » <button data-category="${post.category_id}">Diary</button></div><div class="vent-thread-tools"><span class="vent-meta">${post.is_locked ? 'Locked' : 'Open'} · ${replies.length} ${replies.length === 1 ? 'reply' : 'replies'}</span><button class="vent-action" data-refresh-thread>Refresh</button>${canReply ? '<button class="vent-action" data-bottom-reply>Reply</button>' : ''}</div></div><div class="vent-thread-title">${esc(post.title)}</div><div class="vent-chan-thread">${messageBlock(post, 'post', true, canReply, context)}<div class="vent-replies-tree">${replies.map(reply => messageBlock(reply, 'reply', false, canReply, context)).join('')}</div></div>${post.is_locked ? '<div class="vent-empty">This discussion is locked.</div>' : session ? '<form class="vent-reply-form" id="ventReplyForm"><div class="vent-reply-heading"><b id="ventReplyHeading">Reply to the post</b><button class="vent-action" id="ventCancelReply" type="button" hidden>Cancel</button></div><textarea name="body" maxlength="5000" placeholder="Write a reply..." aria-label="Reply" required></textarea><div class="vent-meta">Use &gt; to quote a line.</div><button class="vent-action" type="submit">Post reply</button></form>' : '<div class="vent-empty">Log in above to reply.</div>'}`;
     content().querySelector('[data-home]').addEventListener('click', renderHome);
     content().querySelector('[data-category]').addEventListener('click', () => renderCategory(post.category_id));
     const replyForm = content().querySelector('#ventReplyForm');
     let replyParentId = null;
-    const resetReplyTarget = () => { replyParentId = null; if (!replyForm) return; replyForm.querySelector('#ventReplyHeading').textContent = 'Reply to the post'; replyForm.querySelector('#ventCancelReply').hidden = true; };
-    content().querySelectorAll('[data-reply-to]').forEach(button => button.addEventListener('click', () => { if (!replyForm) return; replyParentId = button.dataset.replyTo ? Number(button.dataset.replyTo) : null; replyForm.querySelector('#ventReplyHeading').textContent = `Replying to ${button.dataset.replyName}`; replyForm.querySelector('#ventCancelReply').hidden = false; replyForm.scrollIntoView({ behavior: 'smooth', block: 'center' }); setTimeout(() => replyForm.querySelector('textarea').focus(), 250); }));
+    const resetReplyTarget = () => { replyParentId = null; if (!replyForm) return; replyForm.dataset.replyRef = ''; replyForm.querySelector('#ventReplyHeading').textContent = 'Reply to the post'; replyForm.querySelector('#ventCancelReply').hidden = true; };
+    function targetReply(ref, focus = true) {
+      if (!replyForm || !byRef.has(ref)) return;
+      const target = byRef.get(ref);
+      replyParentId = ref === opRef ? null : target.id;
+      replyForm.dataset.replyRef = ref;
+      replyForm.querySelector('#ventReplyHeading').textContent = `Replying to ${target.profiles?.username || 'unknown'} (No.${ref})`;
+      replyForm.querySelector('#ventCancelReply').hidden = false;
+      if (focus) { replyForm.scrollIntoView({behavior:'smooth',block:'center'}); replyForm.elements.body.focus({preventScroll:true}); }
+    }
+    if (replyForm) { replyForm.elements.body.value = draft; if (draftTarget) targetReply(draftTarget, false); }
+    content().querySelectorAll('[data-reply-to]').forEach(button => button.addEventListener('click', () => targetReply(button.dataset.replyRef)));
+    content().querySelectorAll('[data-jump-ref]').forEach(button => button.addEventListener('click', () => {
+      const target = document.getElementById('vent-ref-' + button.dataset.jumpRef);
+      if (!target) return;
+      target.scrollIntoView({behavior:'smooth',block:'center'});
+      target.focus({preventScroll:true});
+      target.classList.add('vent-ref-highlight');
+      setTimeout(() => target.classList.remove('vent-ref-highlight'), 1800);
+    }));
+    content().querySelector('[data-refresh-thread]').addEventListener('click', () => renderThread(postId));
+    content().querySelector('[data-bottom-reply]')?.addEventListener('click', () => targetReply(opRef));
     replyForm?.querySelector('#ventCancelReply').addEventListener('click', resetReplyTarget);
-    replyForm?.addEventListener('submit', async event => { event.preventDefault(); const body = new FormData(event.currentTarget).get('body').trim(); const result = await db.from('replies').insert({post_id:postId,author_id:session.user.id,body,parent_reply_id:replyParentId}); if (result.error) return ventMessage(result.error.message, 'Could not post reply'); await db.from('posts').update({updated_at:new Date().toISOString()}).eq('id',postId); activity('Reply published', 'Your reply is now visible.', () => renderThread(postId)); renderThread(postId); });
-    bindThreadActions(post);
+    replyForm?.addEventListener('submit', async event => {
+      event.preventDefault();
+      const submit = replyForm.querySelector('[type="submit"]');
+      if (submit.disabled || !session) return;
+      const body = replyForm.elements.body.value.trim();
+      if (!body) return ventMessage('Write something first.', 'Empty reply');
+      submit.disabled = true;
+      try {
+        const result = await db.from('replies').insert({post_id:postId,author_id:session.user.id,body,parent_reply_id:replyParentId});
+        if (result.error) return await ventMessage(result.error.message, 'Could not post reply');
+        replyForm.reset(); resetReplyTarget();
+        activity('Reply published', 'Your reply is now visible.', () => renderThread(postId));
+        if (currentView.type === 'thread' && String(currentView.postId) === String(postId)) await renderThread(postId);
+      } catch (error) { await ventMessage(error.message, 'Could not post reply'); }
+      finally { submit.disabled = false; }
+    });
+    bindThreadActions(post, replies);
     content().querySelectorAll('[data-profile]').forEach(button=>button.addEventListener('click',()=>renderProfile(button.dataset.profile)));
     status('Ready');
   }
 
-  function bindThreadActions(post) {
+  function bindThreadActions(post, replies) {
     content().querySelector('[data-like]')?.addEventListener('click', async () => {
       if (!session) return focusLogin();
       const existing = await db.from('likes').select('post_id').eq('post_id',post.id).eq('user_id',session.user.id).maybeSingle();
@@ -358,7 +421,7 @@
       if (result.error) return ventMessage(result.error.message, 'Could not update like'); activity(existing.data ? 'Like removed' : 'Post liked', existing.data ? 'Your like was removed.' : 'You liked this discussion.', () => renderThread(post.id)); renderThread(post.id);
     });
     content().querySelectorAll('[data-report-post],[data-report-reply]').forEach(button => button.addEventListener('click', async () => { if (!session) return focusLogin(); const reason = await ventPrompt('Why are you reporting this?', '', 'Report message'); if (!reason?.trim()) return; const payload={reporter_id:session.user.id,reason:reason.trim()}; if (button.hasAttribute('data-report-post')) payload.post_id=Number(button.dataset.reportPost); else payload.reply_id=Number(button.dataset.reportReply); const result=await db.from('reports').insert(payload); await ventMessage(result.error ? result.error.message : 'Report sent privately to moderators.', result.error ? 'Could not send report' : 'Report sent'); }));
-    content().querySelectorAll('[data-edit-post],[data-edit-reply]').forEach(button => button.addEventListener('click', async () => { const isPost=button.hasAttribute('data-edit-post'); const id=Number(isPost?button.dataset.editPost:button.dataset.editReply); const current=isPost?post.body:button.closest('.vent-message').querySelector('.vent-message-body').childNodes[0].textContent; const body=await ventPrompt('Edit message',current,'Edit message'); if(!body?.trim())return; const result=await db.from(isPost?'posts':'replies').update({body:body.trim(),is_edited:true,updated_at:new Date().toISOString()}).eq('id',id); if(result.error)await ventMessage(result.error.message,'Could not edit message'); else { activity('Changes saved', 'Your message was updated.', () => renderThread(post.id)); renderThread(post.id); } }));
+    content().querySelectorAll('[data-edit-post],[data-edit-reply]').forEach(button => button.addEventListener('click', async () => { const isPost=button.hasAttribute('data-edit-post'); const id=Number(isPost?button.dataset.editPost:button.dataset.editReply); const current=isPost?post.body:replies.find(reply=>String(reply.id)===String(id))?.body; if(current==null)return; const body=await ventPrompt('Edit message',current,'Edit message'); if(!body?.trim())return; const result=await db.from(isPost?'posts':'replies').update({body:body.trim(),is_edited:true,updated_at:new Date().toISOString()}).eq('id',id); if(result.error)await ventMessage(result.error.message,'Could not edit message'); else { activity('Changes saved', 'Your message was updated.', () => renderThread(post.id)); renderThread(post.id); } }));
     content().querySelectorAll('[data-delete-post],[data-delete-reply]').forEach(button => button.addEventListener('click', async () => { if(!await ventConfirm('Delete this permanently?'))return; const isPost=button.hasAttribute('data-delete-post'); const id=Number(isPost?button.dataset.deletePost:button.dataset.deleteReply); const result=await db.from(isPost?'posts':'replies').delete().eq('id',id); if(result.error)await ventMessage(result.error.message,'Could not delete message'); else { activity(isPost ? 'Post deleted' : 'Reply deleted', 'Your content has been removed.'); isPost?renderHome():renderThread(post.id); } }));
     content().querySelector('[data-lock]')?.addEventListener('click',async()=>{const result=await db.from('posts').update({is_locked:!post.is_locked}).eq('id',post.id);if(result.error)await ventMessage(result.error.message,'Could not update thread');else { activity(post.is_locked ? 'Discussion unlocked' : 'Discussion locked', 'Thread settings updated.', () => renderThread(post.id)); renderThread(post.id); }});
   }
@@ -466,6 +529,34 @@
   const authStyle = document.createElement('style');
   authStyle.textContent = '#ventLoginForm .vent-forgot-button { background: transparent; border-color: #8e4a77; color: #ff9ed5; white-space: nowrap; } #ventLoginForm .vent-forgot-button:hover, #ventLoginForm .vent-forgot-button:focus-visible { background: #47223c; }';
   document.head.append(authStyle);
+  const threadStyle = document.createElement('style');
+  threadStyle.textContent = `
+    #ventForum .vent-chan-thread { display:block; }
+    #ventForum .vent-chan-post { display:block; padding:10px 13px; border:1px solid #68405a; border-radius:2px; margin:7px 0; max-width:100%; background:#301f31; overflow-wrap:anywhere; }
+    #ventForum .vent-chan-op { background:#211622; border-color:#a54879; border-left:3px solid #ec55a7; }
+    #ventForum .vent-replies-tree { display:grid; justify-items:start; gap:3px; padding-left:16px; }
+    #ventForum .vent-chan-reply { width:fit-content; min-width:min(340px,100%); box-sizing:border-box; }
+    #ventForum .vent-chan-header,.vent-thread-tools,.vent-preview-footer { display:flex; align-items:center; flex-wrap:wrap; gap:7px 12px; }
+    #ventForum .vent-chan-header .vent-user-link { color:#f7b0d9; font-weight:bold; }
+    #ventForum .vent-op-tag,#ventForum .vent-role-tag { font-size:10px; font-weight:bold; border:1px solid #8e4a77; padding:1px 4px; color:#f8a8d6; }
+    #ventForum .vent-post-number { margin-left:auto; font-variant-numeric:tabular-nums; }
+    #ventForum .vent-parent-ref,#ventForum .vent-backrefs { color:#bc97b5; font-size:12px; margin-top:8px; }
+    #ventForum .vent-quote-ref { font-size:12px; color:#ffa4d6; text-decoration:underline; }
+    #ventForum .vent-post-text { white-space:pre-wrap; overflow-wrap:anywhere; }
+    #ventForum .vent-greentext { color:#b1cb83; }
+    #ventForum .vent-chan-post .vent-message-body { padding:9px 0 0; white-space:normal; line-height:1.5; }
+    #ventForum .vent-chan-post footer { margin-top:10px; gap:6px; }
+    #ventForum .vent-chan-post footer .vent-action { font-size:11px; padding:4px 8px; }
+    #ventForum .vent-ref-highlight { outline:2px solid #ff85c9; background:#513049; }
+    #ventForum .vent-chan-preview { display:block; padding:12px; border:1px solid #68405a; background:#271a29; margin:8px 0; }
+    #ventForum .vent-chan-preview>.vent-preview-info { display:block; text-align:left; min-width:0; overflow-wrap:anywhere; }
+    #ventForum .vent-preview-title { font-size:16px; font-weight:700; }
+    #ventForum .vent-preview-body { margin:9px 0; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.45; }
+    #ventForum .vent-preview-footer { font-size:12px; }
+    #ventForum .vent-reply-form textarea { min-height:110px; resize:vertical; }
+    @media(max-width:650px){#ventForum .vent-replies-tree{padding-left:6px}#ventForum .vent-chan-post{padding:9px}#ventForum .vent-chan-reply{width:100%;min-width:0}#ventForum .vent-post-number{margin-left:0}}
+  `;
+  document.head.append(threadStyle);
   loginForm.append(forgotButton);
   const recoveryForms = document.createElement('div');
   recoveryForms.innerHTML = '<form id="ventForgotForm" hidden><label>Email address<input name="email" type="email" autocomplete="email" required maxlength="254"></label><button type="submit">Send reset link</button><button type="button" data-back-login>Back to log in</button></form><form id="ventResetForm" hidden><label>New password<input name="password" type="password" autocomplete="new-password" minlength="8" required></label><label>Confirm new password<input name="confirm" type="password" autocomplete="new-password" minlength="8" required></label><button type="submit">Reset password</button></form>';
