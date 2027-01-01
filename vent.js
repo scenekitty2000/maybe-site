@@ -14,11 +14,16 @@
   const when = value => new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
   const staff = () => ['moderator', 'admin'].includes(profile?.role);
   const fakeEmail = username => `${username.trim().toLowerCase()}@vent.maybelinesdiary.com`;
+  const legacyEmail = email => /@vent\.maybelinesdiary\.com$/i.test(email);
+  const authRedirect = 'https://mayb3line.com/';
+  let recovering = false;
   const authStatus = (message, state = '') => { const box = document.getElementById('ventAuthStatus'); box.textContent = message; box.dataset.state = state; };
   const authError = error => {
     const message = String(error?.message || error || 'Something went wrong.');
-    if (/invalid login credentials/i.test(message)) return 'That username or password is incorrect.';
-    if (/already registered|already exists|duplicate|saving new user/i.test(message)) return 'That username is already taken.';
+    if (/invalid login credentials/i.test(message)) return 'That email, username or password is incorrect.';
+    if (/email not confirmed/i.test(message)) return 'Please confirm your email before logging in.';
+    if (/already registered|already exists/i.test(message)) return 'An account with that email or username already exists.';
+    if (/saving new user/i.test(message)) return 'Could not create the account. Check that your username is available and try again.';
     if (/security purposes|rate limit|too many requests/i.test(message)) return 'Too many attempts. Wait one minute, then try once more.';
     return message;
   };
@@ -216,7 +221,7 @@
       if (found.error) throw found.error;
       profile = found.data;
     }
-    document.getElementById('ventAuth').hidden = Boolean(session);
+    document.getElementById('ventAuth').hidden = Boolean(session) && !recovering;
     document.getElementById('ventLogoutBtn').hidden = !session;
     document.getElementById('ventModerateBtn').hidden = !staff();
     document.getElementById('ventUserStatus').textContent = profile ? `Signed in: ${profile.username}` : 'Guest';
@@ -376,9 +381,18 @@
       content().innerHTML = '<div class="vent-empty">The community is not connected in this preview.</div>';
       return;
     }
+    const recoveryLink = new URLSearchParams(location.hash.slice(1)).get('type') === 'recovery';
     db=window.supabase.createClient(window.VENT_CONFIG.url,window.VENT_CONFIG.publishableKey);
+    db.auth.onAuthStateChange((event, nextSession)=>{
+      if (event === 'PASSWORD_RECOVERY' && nextSession) recovering = true;
+      if (event === 'SIGNED_OUT') { recovering = false; setAuthMode('login'); }
+      setTimeout(async()=>{try{await loadIdentity();if(recovering && session) showRecovery();await primeNotifications();await refreshCurrent();}catch(error){showError(error);}},0);
+    });
+    if (recoveryLink) {
+      const result = await db.auth.getSession();
+      if (result.data.session && recovering) showRecovery();
+    }
     try{await loadIdentity();await loadCategories();document.getElementById('ventForum').hidden=false;await renderHome();await primeNotifications();}catch(error){showError(error);}
-    db.auth.onAuthStateChange(()=>setTimeout(async()=>{try{await loadIdentity();await primeNotifications();await refreshCurrent();}catch(error){showError(error);}},0));
     db.channel('vent-live')
       .on('postgres_changes',{event:'INSERT',schema:'public',table:'posts'},payload=>handleLiveEvent('posts',payload))
       .on('postgres_changes',{event:'INSERT',schema:'public',table:'replies'},payload=>handleLiveEvent('replies',payload))
@@ -391,9 +405,46 @@
     notificationPoll = setInterval(pollNotifications, 3000);
   }
 
-  document.querySelectorAll('[data-auth-tab]').forEach(button=>button.addEventListener('click',()=>{document.querySelectorAll('[data-auth-tab]').forEach(b=>b.classList.toggle('active',b===button));document.getElementById('ventLoginForm').hidden=button.dataset.authTab!=='login';document.getElementById('ventSignupForm').hidden=button.dataset.authTab!=='signup';authStatus(button.dataset.authTab==='login'?'Enter your username and password.':'Choose a unique username.');}));
-  document.getElementById('ventLoginForm').addEventListener('submit',event=>{event.preventDefault();withAuthButton(event.currentTarget,async()=>{if(!db)throw new Error('punkch4t is still connecting. Try again in a moment.');const data=new FormData(event.currentTarget);authStatus('Logging in…');const result=await db.auth.signInWithPassword({email:fakeEmail(data.get('username')),password:data.get('password')});if(result.error)throw result.error;authStatus('Logged in.','success');event.currentTarget.reset();});});
-  document.getElementById('ventSignupForm').addEventListener('submit',event=>{event.preventDefault();withAuthButton(event.currentTarget,async()=>{if(!db)throw new Error('punkch4t is still connecting. Try again in a moment.');const data=new FormData(event.currentTarget);const username=data.get('username').trim();if(data.get('password')!==data.get('confirm'))throw new Error('Passwords do not match.');authStatus('Checking username…');const existing=await db.from('profiles').select('id').ilike('username',username).limit(1);if(existing.error)throw existing.error;if(existing.data.length)throw new Error('That username is already taken.');authStatus('Creating account…');const result=await db.auth.signUp({email:fakeEmail(username),password:data.get('password'),options:{data:{username}}});if(result.error)throw result.error;if(!result.data.session)throw new Error('Sign-up is waiting for email confirmation. In Supabase, turn Confirm email off, save it, then try again.');authStatus(`Welcome, ${username}. Your account is ready.`,'success');event.currentTarget.reset();});});
+  // Extend the existing forms without replacing the site's HTML or styling.
+  const loginForm = document.getElementById('ventLoginForm');
+  const signupForm = document.getElementById('ventSignupForm');
+  const loginName = loginForm.elements.username;
+  loginName.closest('label').firstChild.textContent = 'Email or username (older accounts)';
+  loginName.removeAttribute('pattern'); loginName.removeAttribute('minlength'); loginName.maxLength = 254;
+  const emailLabel = document.createElement('label');
+  emailLabel.innerHTML = 'Email address<input type="email" name="email" autocomplete="email" maxlength="254" required>';
+  signupForm.elements.username.closest('label').after(emailLabel);
+  signupForm.querySelector('p').textContent = 'Use 3–20 letters, numbers or underscores for your username. Your username is public; your email is private.';
+  const forgotButton = document.createElement('button');
+  forgotButton.type = 'button'; forgotButton.textContent = 'Forgot password?';
+  loginForm.append(forgotButton);
+  const recoveryForms = document.createElement('div');
+  recoveryForms.innerHTML = '<form id="ventForgotForm" hidden><label>Email address<input name="email" type="email" autocomplete="email" required maxlength="254"></label><button type="submit">Send reset link</button><button type="button" data-back-login>Back to log in</button></form><form id="ventResetForm" hidden><label>New password<input name="password" type="password" autocomplete="new-password" minlength="8" required></label><label>Confirm new password<input name="confirm" type="password" autocomplete="new-password" minlength="8" required></label><button type="submit">Reset password</button></form>';
+  signupForm.after(recoveryForms);
+  const forgotForm = document.getElementById('ventForgotForm');
+  const resetForm = document.getElementById('ventResetForm');
+  function setAuthMode(mode) {
+    if (recovering) mode = 'reset';
+    document.querySelectorAll('[data-auth-tab]').forEach(b=>b.classList.toggle('active',b.dataset.authTab===mode));
+    loginForm.hidden = mode !== 'login'; signupForm.hidden = mode !== 'signup';
+    forgotForm.hidden = mode !== 'forgot'; resetForm.hidden = mode !== 'reset';
+    document.querySelector('.vent-auth-tabs').hidden = mode === 'reset';
+  }
+  function showRecovery() {
+    if (!resetForm.hidden) return;
+    setAuthMode('reset');
+    document.getElementById('ventAuth').hidden = false;
+    window.openMayb3lineWindow?.('ivent');
+    authStatus('Choose a new password for your account.');
+    resetForm.elements.password.focus();
+  }
+  document.querySelectorAll('[data-auth-tab]').forEach(button=>button.addEventListener('click',()=>{setAuthMode(button.dataset.authTab);if(!recovering)authStatus(button.dataset.authTab==='login'?'Enter your email and password.':'Choose a unique username and enter your email.');}));
+  forgotButton.addEventListener('click',()=>{setAuthMode('forgot');forgotForm.elements.email.value=loginName.value.includes('@')?loginName.value:'';authStatus('Enter your email to receive a password reset link.');});
+  forgotForm.querySelector('[data-back-login]').addEventListener('click',()=>{setAuthMode('login');authStatus('Enter your email and password.');});
+  loginForm.addEventListener('submit',event=>{event.preventDefault();const form=event.currentTarget;withAuthButton(form,async()=>{if(!db)throw new Error('punkch4t is still connecting. Try again in a moment.');const data=new FormData(form);const identifier=data.get('username').trim();authStatus('Logging in…');const result=await db.auth.signInWithPassword({email:identifier.includes('@')?identifier:fakeEmail(identifier),password:data.get('password')});if(result.error)throw result.error;authStatus('Logged in.','success');form.reset();});});
+  signupForm.addEventListener('submit',event=>{event.preventDefault();const form=event.currentTarget;withAuthButton(form,async()=>{if(!db)throw new Error('punkch4t is still connecting. Try again in a moment.');const data=new FormData(form);const username=data.get('username').trim();const email=data.get('email').trim();if(!/^[A-Za-z0-9_]{3,20}$/.test(username))throw new Error('Use 3–20 letters, numbers or underscores.');if(legacyEmail(email))throw new Error('Please enter a real email address.');if(data.get('password')!==data.get('confirm'))throw new Error('Passwords do not match.');authStatus('Checking username…');const existing=await db.from('profiles').select('id').ilike('username',username.replace(/_/g,'\\_')).limit(1);if(existing.error)throw existing.error;if(existing.data.length)throw new Error('That username is already taken.');authStatus('Creating account…');const result=await db.auth.signUp({email,password:data.get('password'),options:{data:{username},emailRedirectTo:authRedirect}});if(result.error)throw result.error;form.reset();if(!result.data.session){setAuthMode('login');loginName.value=email;authStatus('Check your email for a confirmation link, then log in.','success');return;}authStatus(`Welcome, ${username}. Your account is ready.`,'success');});});
+  forgotForm.addEventListener('submit',event=>{event.preventDefault();const form=event.currentTarget;withAuthButton(form,async()=>{if(!db)throw new Error('punkch4t is still connecting.');const email=new FormData(form).get('email').trim();if(legacyEmail(email))throw new Error('Older username-only accounts need a real email before password recovery.');authStatus('Sending reset link…');const result=await db.auth.resetPasswordForEmail(email,{redirectTo:authRedirect});if(result.error)throw result.error;authStatus('If an account exists, check your email for a reset link.','success');});});
+  resetForm.addEventListener('submit',event=>{event.preventDefault();const form=event.currentTarget;withAuthButton(form,async()=>{if(!recovering||!session)throw new Error('This reset link is no longer valid. Request a new one.');const data=new FormData(form);if(data.get('password')!==data.get('confirm'))throw new Error('Passwords do not match.');const result=await db.auth.updateUser({password:data.get('password')});if(result.error)throw result.error;recovering=false;form.reset();setAuthMode('login');await loadIdentity();await ventMessage('Your password has been updated. You are now logged in.','Password updated');});});
   document.getElementById('ventPostForm').addEventListener('submit',async event=>{event.preventDefault();if(event.submitter?.value==='cancel')return;const data=new FormData(event.currentTarget);const result=await db.from('posts').insert({author_id:session.user.id,category_id:Number(data.get('category')),title:data.get('title').trim(),body:data.get('body').trim()}).select('id').single();if(result.error){event.preventDefault();return ventMessage(result.error.message,'Could not create post');}document.getElementById('ventComposer').close();event.currentTarget.reset();renderThread(result.data.id);});
   document.getElementById('ventComposerCancel').addEventListener('click',()=>document.getElementById('ventComposer').close());
   document.getElementById('ventHomeBtn').addEventListener('click',()=>{clearUnread('forum');renderHome();});
