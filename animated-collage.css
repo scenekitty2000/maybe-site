@@ -1,0 +1,6 @@
+/* Lightweight, pre-feathered animated art; no runtime masks, filters or blending. */
+.animated-collage{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:1}
+.animated-collage-piece{position:absolute;display:block;left:var(--x);top:var(--y);width:min(var(--w),var(--cap));height:auto;max-width:none;opacity:var(--o);transform:translate(-50%,-50%) rotate(var(--r));user-select:none;pointer-events:none}
+.animated-collage-piece img{display:block;width:100%;height:auto;aspect-ratio:var(--ratio);object-fit:contain}
+.animated-collage-piece img:not([src]){visibility:hidden}
+@media(max-width:650px){.animated-collage-piece{width:min(calc(var(--w)*1.34),var(--cap));left:clamp(16%,var(--x),84%)}}
