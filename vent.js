@@ -20,7 +20,7 @@
   const imageUrl = path => path && /^[0-9a-f-]{36}\/[0-9a-f-]{36}\.(jpg|png|gif|webp)$/.test(path) ? db.storage.from('punkch4t-images').getPublicUrl(path).data.publicUrl : '';
   const imageMarkup = (path, avatar=false) => {
     const url = imageUrl(path);
-    if (avatar) return `<span class="vent-avatar" aria-hidden="true"><svg viewBox="0 0 32 32" fill="currentColor"><circle cx="16" cy="11" r="6"/><path d="M4 32v-2a12 12 0 0 1 24 0v2z"/></svg>${url ? `<img src="${esc(url)}" alt="" loading="lazy" decoding="async">` : ''}</span>`;
+    if (avatar) return `<span class="vent-avatar" aria-hidden="true"><svg viewBox="0 0 32 32" fill="currentColor"><circle cx="16" cy="11" r="5.3"/><path d="M2 32v-2a14 12 0 0 1 28 0v2z"/></svg>${url ? `<img src="${esc(url)}" alt="" loading="lazy" decoding="async">` : ''}</span>`;
     if (!url) return '';
     return `<a class="vent-image-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer"><img src="${esc(url)}" alt="Post attachment" loading="lazy" decoding="async"></a>`;
   };
@@ -508,26 +508,19 @@
   }
 
   async function renderProfile(userId=session?.user.id) {
-    if(!session)return focusLogin();currentView={type:'profile',userId};status('Loading profile…');
+    if(!session)return focusLogin();const view={type:'profile',userId};currentView=view;status('Loading profile…');
     const [personResult,postsResult]=await Promise.all([db.from('profiles').select('*').eq('id',userId).single(),db.from('posts').select('id',{count:'exact',head:true}).eq('author_id',userId)]);
+    if(currentView!==view||!session)return;
     if(personResult.error)return showError(personResult.error);const person=personResult.data;const mine=userId===session.user.id;let friendship=null;if(!mine)friendship=await friendshipWith(userId);
+    if(currentView!==view||!session)return;
     let action='';
     if(!mine&&!friendship)action=`<button class="vent-action" data-add-friend>Add friend</button>`;
     else if(!mine&&friendship.status==='pending'&&friendship.addressee_id===session.user.id)action=`<button class="vent-action" data-accept-friend>Accept friend request</button><button class="vent-action" data-remove-friend>Decline</button>`;
     else if(!mine&&friendship.status==='pending')action=`<button class="vent-action" disabled>Friend request sent</button><button class="vent-action" data-remove-friend>Cancel request</button>`;
     else if(!mine&&friendship.status==='accepted')action=`<button class="vent-action" data-message-user>Message</button><button class="vent-action" data-remove-friend>Remove friend</button>`;
     if(blocked.has(userId))action='';
-    content().innerHTML=`<div class="vent-profile">${imageMarkup(person.avatar_path,true)}<h2>${esc(person.username)}</h2><p>Joined ${when(person.joined_at)} · ${postsResult.count||0} discussions</p><p>${esc(person.bio)||'<span class="vent-meta">No bio yet.</span>'}</p><div class="vent-profile-actions">${action}${!mine?`<button class="vent-action" data-block-user>${blocked.has(userId)?'Unblock':'Block user'}</button>`:''}</div>${mine?`<form id="ventProfileForm"><label>Bio<textarea name="bio" maxlength="300">${esc(person.bio)}</textarea></label>${imageInput('avatar')}<label><input type="checkbox" name="removeAvatar"> Use default profile picture</label><button class="vent-action" type="submit">Save profile</button></form>`:''}</div>`;
-    content().querySelector('#ventProfileForm')?.addEventListener('submit',async e=>{
-      e.preventDefault();const form=e.currentTarget,button=form.querySelector('[type=submit]');if(button.disabled)return;button.disabled=true;
-      const bio=form.elements.bio.value.trim();let path=null,saved=false;
-      try{
-        const patch={bio};if(form.elements.removeAvatar.checked)patch.avatar_path=null;else if(form.elements.avatar.files[0]){path=await uploadImage(form.elements.avatar.files[0]);patch.avatar_path=path;}
-        const r=await db.from('profiles').update(patch).eq('id',session.user.id);if(r.error)throw r.error;
-        saved=true;Object.assign(profile,patch);if('avatar_path'in patch&&person.avatar_path!==patch.avatar_path)await removeImage(person.avatar_path);
-        activity('Profile updated','Your changes have been saved.',()=>renderProfile());renderProfile();
-      }catch(error){if(!saved)await removeImage(path);await ventMessage(error.message,'Could not save profile');}finally{button.disabled=false;}
-    });
+    content().innerHTML=`<div class="vent-profile">${imageMarkup(person.avatar_path,true)}<h2>${esc(person.username)}</h2><p>Joined ${when(person.joined_at)} · ${postsResult.count||0} discussions</p><p>${esc(person.bio)||'<span class="vent-meta">No bio yet.</span>'}</p><div class="vent-profile-actions">${action}${mine?'<button class="vent-action" type="button" data-edit-profile>Edit profile</button>':`<button class="vent-action" data-block-user>${blocked.has(userId)?'Unblock':'Block user'}</button>`}</div></div>`;
+    content().querySelector('[data-edit-profile]')?.addEventListener('click',()=>renderProfileEditor(person));
     content().querySelector('[data-block-user]')?.addEventListener('click',async()=>{
       const wasBlocked=blocked.has(userId);
       if(!wasBlocked&&!await ventDialog({title:'Block user',message:'Hide their posts and stop messages and friend requests? This also removes your friendship.',confirmText:'Block'}))return;
@@ -538,6 +531,45 @@
     content().querySelector('[data-accept-friend]')?.addEventListener('click',async()=>{const result=await db.from('friendships').update({status:'accepted',updated_at:new Date().toISOString()}).eq('id',friendship.id);if(result.error)await ventMessage(result.error.message,'Could not accept request');else { activity('Friend added', `You and ${person.username} are now friends.`, renderFriends); renderProfile(userId); }});
     content().querySelector('[data-remove-friend]')?.addEventListener('click',async()=>{if(!await ventDialog({title:'Remove friend',message:'Remove this connection?',confirmText:'Remove',danger:true}))return;const result=await db.from('friendships').delete().eq('id',friendship.id);if(result.error)await ventMessage(result.error.message,'Could not remove friend');else { activity('Connection removed', 'Your friend list has been updated.', renderFriends); renderProfile(userId); }});
     content().querySelector('[data-message-user]')?.addEventListener('click',()=>renderConversation(userId));status('Ready');
+  }
+
+  function renderProfileEditor(person) {
+    if(!session||person.id!==session.user.id)return;
+    const view={type:'profileEdit',userId:person.id};currentView=view;
+    content().innerHTML=`<div class="vent-profile vent-profile-editor"><div class="vent-board-head"><h2>Edit profile</h2></div><div class="vent-avatar-preview">${imageMarkup(person.avatar_path,true)}<strong>${esc(person.username)}</strong></div><form id="ventProfileForm"><label>Bio<textarea name="bio" maxlength="300">${esc(person.bio)}</textarea></label>${imageInput('avatar')}<label class="vent-avatar-option"><input type="checkbox" name="removeAvatar"> <span>Use default profile picture</span></label><div class="vent-profile-actions"><button class="vent-action" type="submit">Save profile</button><button class="vent-action" type="button" data-cancel-profile>Cancel</button></div></form></div>`;
+    const form=content().querySelector('#ventProfileForm'),preview=content().querySelector('.vent-avatar-preview');
+    const checkbox=form.elements.removeAvatar,fileInput=form.elements.avatar,cancel=form.querySelector('[data-cancel-profile]');
+    checkbox.addEventListener('change',()=>{
+      if(checkbox.checked)fileInput.value='';
+      preview.querySelector('.vent-avatar').outerHTML=imageMarkup(checkbox.checked?null:person.avatar_path,true);
+    });
+    fileInput.addEventListener('change',()=>{
+      if(fileInput.files.length)checkbox.checked=false;
+      preview.querySelector('.vent-avatar').outerHTML=imageMarkup(person.avatar_path,true);
+      const file=fileInput.files[0];
+      if(!file||!imageTypes[file.type]||file.size>5242880)return;
+      const reader=new FileReader();
+      reader.onload=()=>{
+        if(currentView!==view||checkbox.checked||fileInput.files[0]!==file)return;
+        const avatar=preview.querySelector('.vent-avatar');avatar.querySelector('img')?.remove();
+        const img=document.createElement('img');img.alt='';img.src=reader.result;avatar.append(img);
+      };
+      reader.readAsDataURL(file);
+    });
+    cancel.addEventListener('click',()=>renderProfile(person.id));
+    form.addEventListener('submit',async e=>{
+      e.preventDefault();const button=form.querySelector('[type=submit]');if(button.disabled)return;
+      if(!session||session.user.id!==person.id)return focusLogin();
+      const bio=form.elements.bio.value.trim(),file=fileInput.files[0],useDefault=checkbox.checked,oldAvatar=person.avatar_path;
+      const fields=[...form.elements];fields.forEach(field=>field.disabled=true);let path=null,saved=false;
+      try{
+        const patch={bio};if(useDefault)patch.avatar_path=null;else if(file){path=await uploadImage(file);patch.avatar_path=path;}
+        if(session?.user.id!==person.id)throw new Error('Please log in again.');
+        const r=await db.from('profiles').update(patch).eq('id',person.id);if(r.error)throw r.error;
+        saved=true;if(profile?.id===person.id)Object.assign(profile,patch);if('avatar_path'in patch&&oldAvatar!==patch.avatar_path)await removeImage(oldAvatar);
+        activity('Profile updated','Your changes have been saved.',()=>renderProfile());if(currentView===view)await renderProfile(person.id);
+      }catch(error){if(!saved)await removeImage(path);await ventMessage(error.message,'Could not save profile');}finally{fields.forEach(field=>field.disabled=false);}
+    });status('Ready');
   }
 
   async function renderFriends(){if(!session)return focusLogin();currentView={type:'friends'};status('Loading friends…');const result=await db.from('friendships').select('*,requester:profiles!friendships_requester_id_fkey(id,username,avatar_path),addressee:profiles!friendships_addressee_id_fkey(id,username,avatar_path)').or(`requester_id.eq.${session.user.id},addressee_id.eq.${session.user.id}`).order('created_at',{ascending:false});if(result.error)return showError(result.error);const rows=result.data.map(friend=>{const person=friend.requester_id===session.user.id?friend.addressee:friend.requester;const incoming=friend.status==='pending'&&friend.addressee_id===session.user.id;return `<article class="vent-friend-row"><button data-profile="${person.id}">${imageMarkup(person.avatar_path,true)}${esc(person.username)}</button><span>${friend.status==='accepted'?'Friend':incoming?'Sent you a request':'Request sent'}</span><span>${incoming?`<button class="vent-action" data-accept="${friend.id}">Accept</button>`:''}${friend.status==='accepted'?`<button class="vent-action" data-chat="${person.id}">Message</button>`:''}</span></article>`}).join('');content().innerHTML=`<div class="vent-board-head"><h2>Friends</h2></div><div class="vent-social-list">${rows||'<div class="vent-empty">No friends or requests yet.</div>'}</div>`;content().querySelectorAll('[data-profile]').forEach(b=>b.addEventListener('click',()=>renderProfile(b.dataset.profile)));content().querySelectorAll('[data-chat]').forEach(b=>b.addEventListener('click',()=>renderConversation(b.dataset.chat)));content().querySelectorAll('[data-accept]').forEach(b=>b.addEventListener('click',async()=>{const r=await db.from('friendships').update({status:'accepted',updated_at:new Date().toISOString()}).eq('id',Number(b.dataset.accept));if(r.error)await ventMessage(r.error.message,'Could not accept request');else { activity('Friend added', 'You accepted the friend request.', renderFriends); renderFriends(); }}));status('Ready');}
@@ -600,7 +632,7 @@
     content().querySelectorAll('[data-unblock]').forEach(b=>b.onclick=async()=>{const r=await db.from('vent_blocks').delete().eq('user_id',session.user.id).eq('blocked_id',b.dataset.unblock);if(r.error)return ventMessage(r.error.message);await loadCommunityState();renderBlockedUsers();});
   }
 
-  async function refreshCurrent() { if(currentView.type==='blocked')return renderBlockedUsers();if(currentView.type==='bookmarks')return renderBookmarks();if(currentView.type==='adminUsers')return renderAdminUsers(currentView.query);if(currentView.type==='thread')return renderThread(currentView.postId);if(currentView.type==='category')return renderCategory(currentView.categoryId,currentView.query);if(currentView.type==='profile')return renderProfile(currentView.userId);if(currentView.type==='friends')return renderFriends();if(currentView.type==='messages')return renderMessages();if(currentView.type==='conversation')return renderConversation(currentView.userId);if(currentView.type==='moderation')return renderModeration();return renderHome(); }
+  async function refreshCurrent() { if(currentView.type==='profileEdit'){if(session?.user.id===currentView.userId)return;return renderHome();} if(currentView.type==='blocked')return renderBlockedUsers();if(currentView.type==='bookmarks')return renderBookmarks();if(currentView.type==='adminUsers')return renderAdminUsers(currentView.query);if(currentView.type==='thread')return renderThread(currentView.postId);if(currentView.type==='category')return renderCategory(currentView.categoryId,currentView.query);if(currentView.type==='profile')return renderProfile(currentView.userId);if(currentView.type==='friends')return renderFriends();if(currentView.type==='messages')return renderMessages();if(currentView.type==='conversation')return renderConversation(currentView.userId);if(currentView.type==='moderation')return renderModeration();return renderHome(); }
 
   async function start() {
     if(started)return; started=true; content().hidden=false;
@@ -688,12 +720,20 @@
     #ventForum .vent-preview-footer { font-size:12px; }
     #ventForum .vent-reply-form textarea { min-height:110px; resize:vertical; }
     #ventForum .vent-avatar { position:relative;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;flex:0 0 auto;box-sizing:border-box;overflow:hidden;border-radius:50%;border:1px solid #a54879;background:#492338;color:#ff4baa;vertical-align:middle; }
-    #ventForum .vent-avatar svg { display:block;width:80%;height:80%; }
+    #ventForum .vent-avatar svg { display:block;width:100%;height:100%; }
     #ventForum .vent-avatar img { position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover;border-radius:50%;background:#492338; }
     #ventForum button .vent-avatar { margin-right:6px; }
     #ventForum .vent-bubble .vent-avatar { margin:0 5px 0 0;color:#ff4baa;width:26px;height:26px; }
     #ventForum .vent-preview-info .vent-meta .vent-avatar,#ventForum .vent-table .vent-avatar { width:25px;height:25px; }
-    #ventForum .vent-profile>.vent-avatar { width:96px;height:96px; }
+    #ventForum .vent-profile>.vent-avatar,#ventForum .vent-avatar-preview>.vent-avatar { width:96px;height:96px; }
+    #ventForum .vent-avatar-preview { display:flex;align-items:center;gap:14px;margin:12px 0; }
+    #ventForum .vent-profile-editor form .vent-avatar-option { display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:9px;align-self:start;width:fit-content;cursor:pointer; }
+    #ventForum .vent-profile-editor input[type=checkbox] { appearance:none;display:inline-grid;place-content:center;width:17px;height:17px;min-width:17px;flex:0 0 17px;margin:0;padding:0;border:1px solid #a54879;border-radius:2px;background:#140d18;cursor:pointer; }
+    #ventForum .vent-profile-editor input[type=checkbox]:checked { background:#ff4baa;border-color:#ff4baa; }
+    #ventForum .vent-profile-editor input[type=checkbox]:checked::after { content:'';width:5px;height:9px;border:solid #211622;border-width:0 2px 2px 0;transform:translateY(-1px) rotate(45deg); }
+    #ventForum .vent-profile-editor input[type=checkbox]:focus-visible { outline:2px solid #ff9ed5;outline-offset:3px; }
+    #ventForum .vent-profile-editor .vent-profile-actions { margin-top:2px; }
+    #ventForum .vent-profile-editor [data-cancel-profile] { background:transparent;color:#ff9ed5; }
     #ventForum .vent-image-link { display:block;width:fit-content;max-width:100%;margin:6px 0 10px; }
     #ventForum .vent-image-link img { display:block;max-width:min(340px,100%);max-height:280px;object-fit:contain;border:1px solid #75425e; }
     #ventForum .vent-catalogue { display:grid;grid-template-columns:repeat(auto-fill,minmax(min(180px,100%),1fr));gap:10px;align-items:stretch; }
