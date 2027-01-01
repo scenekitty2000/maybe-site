@@ -13,7 +13,33 @@
   const status = message => { document.getElementById('ventStatus').textContent = message; };
   const esc = value => String(value ?? '').replace(/[&<>'"]/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[char]));
   const when = value => new Date(value).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-  const staff = () => ['moderator', 'admin'].includes(profile?.role);
+  let banned = false, blocked = new Set(), catalogue = false;
+  const staff = () => !banned && ['moderator', 'admin'].includes(profile?.role);
+  const imageTypes = {'image/jpeg':'jpg','image/png':'png','image/gif':'gif','image/webp':'webp'};
+  const imageInput = (name='image') => `<label class="vent-image-field">Image or GIF (optional, max 5 MB)<input type="file" name="${name}" accept="image/jpeg,image/png,image/gif,image/webp"><small>Images are public. Don't upload private photos.</small></label>`;
+  const imageUrl = path => path && /^[0-9a-f-]{36}\/[0-9a-f-]{36}\.(jpg|png|gif|webp)$/.test(path) ? db.storage.from('punkch4t-images').getPublicUrl(path).data.publicUrl : '';
+  const imageMarkup = (path, avatar=false) => {
+    const url = imageUrl(path);
+    if (!url) return '';
+    return avatar ? `<img class="vent-avatar" src="${esc(url)}" alt="" loading="lazy" decoding="async">` : `<a class="vent-image-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer"><img src="${esc(url)}" alt="Post attachment" loading="lazy" decoding="async"></a>`;
+  };
+  async function uploadImage(file) {
+    if (!file?.size) return null;
+    if (!session || banned) throw new Error('You cannot upload images.');
+    if (!imageTypes[file.type] || file.size>5242880) throw new Error('Choose a JPG, PNG, GIF or WebP under 5 MB.');
+    const path = session.user.id+'/'+crypto.randomUUID()+'.'+imageTypes[file.type];
+    const result=await db.storage.from('punkch4t-images').upload(path,file,{contentType:file.type,upsert:false});
+    if(result.error)throw result.error;
+    return path;
+  }
+  async function removeImage(path) { if(path) {try{await db.storage.from('punkch4t-images').remove([path]);}catch(_){}} }
+  async function loadCommunityState() {
+    banned=false; blocked=new Set();
+    if(!session)return;
+    const [b,bl]=await Promise.all([db.from('vent_bans').select('user_id').eq('user_id',session.user.id).maybeSingle(),db.from('vent_blocks').select('blocked_id').eq('user_id',session.user.id)]);
+    if(b.error||bl.error)throw b.error||bl.error;
+    banned=Boolean(b.data); blocked=new Set(bl.data.map(x=>x.blocked_id));
+  }
   const fakeEmail = username => `${username.trim().toLowerCase()}@vent.maybelinesdiary.com`;
   const legacyEmail = email => /@vent\.maybelinesdiary\.com$/i.test(email);
   const authRedirect = 'https://mayb3line.com/';
@@ -161,6 +187,7 @@
 
   async function handleLiveEvent(table, payload) {
     const row = payload.new || {};
+    if (blocked.has(row.author_id || row.sender_id || row.requester_id || row.user_id)) return;
     if (!rememberEvent(table, row)) return;
     if (table === 'posts' && payload.eventType === 'INSERT' && row.author_id !== session?.user.id) {
       const username = await notificationUsername(row.author_id);
@@ -263,10 +290,11 @@
       profile = found.data;
       notifyWelcome(session.user, profile.username);
     }
+    await loadCommunityState();
     document.getElementById('ventAuth').hidden = Boolean(session) && !recovering;
     document.getElementById('ventLogoutBtn').hidden = !session;
     document.getElementById('ventModerateBtn').hidden = !staff();
-    document.getElementById('ventUserStatus').textContent = profile ? `Signed in: ${profile.username}` : 'Guest';
+    document.getElementById('ventUserStatus').textContent = profile ? `Signed in: ${profile.username}${banned?' · Posting suspended':''}` : 'Guest';
   }
 
   async function loadCategories() {
@@ -287,7 +315,7 @@
     ]);
     if (postsResult.error) return showError(postsResult.error);
     if (repliesResult.error) return showError(repliesResult.error);
-    const posts = postsResult.data;
+    const posts = postsResult.data.filter(p=>!blocked.has(p.author_id));
     const replies = repliesResult.data;
     content().innerHTML = `<div class="vent-board-head"><h2>Forum Index</h2><span>${posts.length} discussion${posts.length === 1 ? '' : 's'}</span></div><table class="vent-table"><thead><tr><th colspan="2">Board</th><th>Topics</th><th>Posts</th><th>Last post</th></tr></thead><tbody>${categories.map(category => {
       const boardPosts = posts.filter(post => post.category_id === category.id);
@@ -304,16 +332,18 @@
     const category = categories.find(item => item.id === categoryId);
     currentView = { type: 'category', categoryId, query };
     status('Loading discussions…');
-    let request = db.from('posts').select('id,author_id,title,body,created_at,updated_at,is_locked,profiles!posts_author_id_fkey(username),replies(count),likes(count)').eq('category_id', categoryId).order('updated_at', { ascending: false });
+    let request = db.from('posts').select('id,author_id,title,body,image_path,is_pinned,created_at,updated_at,is_locked,profiles!posts_author_id_fkey(username),replies(count),likes(count)').eq('category_id', categoryId).order('is_pinned',{ascending:false}).order('updated_at', { ascending: false });
     if (query) request = request.or(`title.ilike.%${query.replace(/[%_,()]/g, '')}%,body.ilike.%${query.replace(/[%_,()]/g, '')}%`);
     const result = await request;
     if (result.error) return showError(result.error);
-    content().innerHTML = `<div class="vent-board-head"><div class="vent-breadcrumbs"><button data-home>Forum Index</button> » ${esc(category?.name || 'Search')}</div><button class="vent-action" data-compose>New Post</button></div><div class="vent-post-list vent-chan-list">${result.data.length ? result.data.map(post => `<article class="vent-post-row vent-chan-preview"><div class="vent-preview-info"><button class="vent-preview-title" data-post="${post.id}">${post.is_locked ? '🔒 ' : ''}${esc(post.title)}</button><div class="vent-meta"><button data-profile="${post.author_id}">${esc(post.profiles?.username || 'unknown')}</button> · No.P${post.id} · ${when(post.created_at)}</div><div class="vent-preview-body">${esc(post.body.slice(0,240))}${post.body.length > 240 ? '…' : ''}</div><div class="vent-preview-footer"><span class="vent-meta">${post.replies?.[0]?.count || 0} replies · ${post.likes?.[0]?.count || 0} likes</span><button data-post="${post.id}">[View thread]</button><span class="vent-meta">Updated ${when(post.updated_at)}</span></div></div></article>`).join('') : '<div class="vent-empty">No discussions here yet.</div>'}</div>`;
+    const visiblePosts=result.data.filter(p=>!blocked.has(p.author_id));
+    content().innerHTML = `<div class="vent-board-head"><div class="vent-breadcrumbs"><button data-home>Forum Index</button> » ${esc(category?.name || 'Search')}</div><div class="vent-thread-tools"><button class="vent-action" data-catalogue>${catalogue?'List view':'Catalogue'}</button><button class="vent-action" data-compose>New Post</button></div></div><div class="vent-post-list vent-chan-list ${catalogue?'vent-catalogue':''}">${visiblePosts.length ? visiblePosts.map(post => `<article class="vent-post-row vent-chan-preview"><div class="vent-preview-info">${post.image_path?imageMarkup(post.image_path):''}<button class="vent-preview-title" data-post="${post.id}">${post.is_pinned?'[Pinned] ':''}${post.is_locked ? '[Locked] ' : ''}${esc(post.title)}</button><div class="vent-meta"><button data-profile="${post.author_id}">${esc(post.profiles?.username || 'unknown')}</button> · No.P${post.id} · ${when(post.created_at)}</div><div class="vent-preview-body">${esc(post.body.slice(0,240))}${post.body.length > 240 ? '…' : ''}</div><div class="vent-preview-footer"><span class="vent-meta">${post.replies?.[0]?.count || 0} replies · ${post.likes?.[0]?.count || 0} likes</span><button data-post="${post.id}">[View thread]</button><span class="vent-meta">Updated ${when(post.updated_at)}</span></div></div></article>`).join('') : '<div class="vent-empty">No discussions here yet.</div>'}</div>`;
+    content().querySelector('[data-catalogue]').addEventListener('click',()=>{catalogue=!catalogue;renderCategory(categoryId,query);});
     content().querySelector('[data-home]').addEventListener('click', renderHome);
     content().querySelector('[data-compose]').addEventListener('click', openComposer);
     content().querySelectorAll('[data-post]').forEach(button => button.addEventListener('click', () => renderThread(Number(button.dataset.post))));
     content().querySelectorAll('[data-profile]').forEach(button => button.addEventListener('click', () => renderProfile(button.dataset.profile)));
-    status(`${result.data.length} discussion(s)`);
+    status(`${visiblePosts.length} discussion(s)`);
   }
 
   const postRef = (kind, id) => (kind === 'post' ? 'P' : 'R') + String(id);
@@ -342,17 +372,18 @@
     const previous = currentView.type === 'thread' && String(currentView.postId) === String(postId) ? content().querySelector('#ventReplyForm') : null;
     const draft = previous?.elements.body.value || '';
     const draftTarget = previous?.dataset.replyRef || '';
+    const draftImage = previous?.elements.image?.files[0];
     currentView = { type: 'thread', postId };
     status('Opening discussion…');
     const [postResult, repliesResult] = await Promise.all([
-      db.from('posts').select('*,profiles!posts_author_id_fkey(username,role),categories(name),likes(count)').eq('id', postId).single(),
-      db.from('replies').select('*,profiles!replies_author_id_fkey(username,role)').eq('post_id', postId).order('created_at')
+      db.from('posts').select('*,profiles!posts_author_id_fkey(username,role,avatar_path),categories(name),likes(count)').eq('id', postId).single(),
+      db.from('replies').select('*,profiles!replies_author_id_fkey(username,role,avatar_path)').eq('post_id', postId).order('created_at')
     ]);
     if (postResult.error) return showError(postResult.error);
     if (repliesResult.error) return showError(repliesResult.error);
     const post = postResult.data;
     if (currentView.type !== 'thread' || String(currentView.postId) !== String(postId)) return;
-    const replies = repliesResult.data;
+    const replies = repliesResult.data.filter(r=>!blocked.has(r.author_id));
     const opRef = postRef('post', post.id);
     const byRef = new Map([[opRef, post], ...replies.map(reply => [postRef('reply', reply.id), reply])]);
     const children = new Map();
@@ -363,11 +394,41 @@
       children.get(parent).push(postRef('reply', reply.id));
     }
     const context = {op:post, byRef, children, validRefs:new Set(byRef.keys())};
-    const canReply = Boolean(session && !post.is_locked);
+    const canReply = Boolean(session && !banned && !post.is_locked && !blocked.has(post.author_id));
     content().innerHTML = `<div class="vent-board-head"><div class="vent-breadcrumbs"><button data-home>Forum Index</button> » <button data-category="${post.category_id}">Diary</button></div><div class="vent-thread-tools"><span class="vent-meta">${post.is_locked ? 'Locked' : 'Open'} · ${replies.length} ${replies.length === 1 ? 'reply' : 'replies'}</span><button class="vent-action" data-refresh-thread>Refresh</button>${canReply ? '<button class="vent-action" data-bottom-reply>Reply</button>' : ''}</div></div><div class="vent-thread-title">${esc(post.title)}</div><div class="vent-chan-thread">${messageBlock(post, 'post', true, canReply, context)}<div class="vent-replies-tree">${replies.map(reply => messageBlock(reply, 'reply', false, canReply, context)).join('')}</div></div>${post.is_locked ? '<div class="vent-empty">This discussion is locked.</div>' : session ? '<form class="vent-reply-form" id="ventReplyForm"><div class="vent-reply-heading"><b id="ventReplyHeading">Reply to the post</b><button class="vent-action" id="ventCancelReply" type="button" hidden>Cancel</button></div><textarea name="body" maxlength="5000" placeholder="Write a reply..." aria-label="Reply" required></textarea><div class="vent-meta">Use &gt; to quote a line.</div><button class="vent-action" type="submit">Post reply</button></form>' : '<div class="vent-empty">Log in above to reply.</div>'}`;
     content().querySelector('[data-home]').addEventListener('click', renderHome);
     content().querySelector('[data-category]').addEventListener('click', () => renderCategory(post.category_id));
-    const replyForm = content().querySelector('#ventReplyForm');
+    let replyForm = content().querySelector('#ventReplyForm');
+    if(blocked.has(post.author_id)) {
+      content().querySelector('.vent-chan-op').replaceChildren(document.createTextNode('Post hidden because you blocked this user.'));
+    }
+    if(!canReply && replyForm){replyForm.replaceWith(Object.assign(document.createElement('p'),{textContent:'You cannot reply to this thread.'}));replyForm=null;}
+    if(canReply && replyForm) {
+      replyForm.querySelector('textarea').insertAdjacentHTML('afterend',imageInput());
+      replyForm.elements.body.required=false;
+      if(draftImage && typeof DataTransfer!=='undefined'){const transfer=new DataTransfer();transfer.items.add(draftImage);replyForm.elements.image.files=transfer.files;}
+    }
+    content().querySelectorAll('.vent-chan-post').forEach(card=>{
+      const item=byRef.get(card.id.replace('vent-ref-',''));
+      if(!item||blocked.has(item.author_id))return;
+      card.querySelector('.vent-chan-header')?.insertAdjacentHTML('afterbegin',imageMarkup(item.profiles?.avatar_path,true));
+      card.querySelector('.vent-post-text')?.insertAdjacentHTML('beforebegin',imageMarkup(item.image_path));
+    });
+    const threadTools=content().querySelector('.vent-thread-tools');
+    if(post.is_pinned)threadTools.insertAdjacentHTML('afterbegin','<span class="vent-op-tag">Pinned</span>');
+    if(session){
+      const saved=await db.from('vent_bookmarks').select('post_id').eq('user_id',session.user.id).eq('post_id',postId).maybeSingle();
+      if(!saved.error && currentView.type==='thread' && String(currentView.postId)===String(postId)){
+        const button=document.createElement('button');button.className='vent-action';button.textContent=saved.data?'Remove bookmark':'Bookmark';
+        threadTools.append(button);
+        button.onclick=async()=>{button.disabled=true;const r=saved.data?await db.from('vent_bookmarks').delete().eq('user_id',session.user.id).eq('post_id',postId):await db.from('vent_bookmarks').insert({user_id:session.user.id,post_id:postId});if(r.error){button.disabled=false;return ventMessage(r.error.message);}renderThread(postId);};
+      }
+    }
+    if(currentView.type!=='thread'||String(currentView.postId)!==String(postId))return;
+    if(staff()){
+      const pin=document.createElement('button');pin.className='vent-action';pin.textContent=post.is_pinned?'Unpin':'Pin thread';threadTools.append(pin);
+      pin.onclick=async()=>{const r=await db.from('posts').update({is_pinned:!post.is_pinned}).eq('id',postId);if(r.error)return ventMessage(r.error.message);renderThread(postId);};
+    }
     let replyParentId = null;
     const resetReplyTarget = () => { replyParentId = null; if (!replyForm) return; replyForm.dataset.replyRef = ''; replyForm.querySelector('#ventReplyHeading').textContent = 'Reply to the post'; replyForm.querySelector('#ventCancelReply').hidden = true; };
     function targetReply(ref, focus = true) {
@@ -395,17 +456,21 @@
     replyForm?.addEventListener('submit', async event => {
       event.preventDefault();
       const submit = replyForm.querySelector('[type="submit"]');
-      if (submit.disabled || !session) return;
+      if (submit.disabled || !session || !canReply) return;
       const body = replyForm.elements.body.value.trim();
-      if (!body) return ventMessage('Write something first.', 'Empty reply');
+      const file=replyForm.elements.image?.files[0];
+      if (!body && !file) return ventMessage('Write something or attach an image.', 'Empty reply');
       submit.disabled = true;
+      let path=null, published=false;
       try {
-        const result = await db.from('replies').insert({post_id:postId,author_id:session.user.id,body,parent_reply_id:replyParentId});
-        if (result.error) return await ventMessage(result.error.message, 'Could not post reply');
+        path=await uploadImage(file);
+        const result = await db.from('replies').insert({post_id:postId,author_id:session.user.id,body:body||'[Image]',parent_reply_id:replyParentId,image_path:path});
+        if (result.error) throw result.error;
+        published=true;
         replyForm.reset(); resetReplyTarget();
         activity('Reply published', 'Your reply is now visible.', () => renderThread(postId));
         if (currentView.type === 'thread' && String(currentView.postId) === String(postId)) await renderThread(postId);
-      } catch (error) { await ventMessage(error.message, 'Could not post reply'); }
+      } catch (error) { if(!published)await removeImage(path);await ventMessage(error.message, 'Could not post reply'); }
       finally { submit.disabled = false; }
     });
     bindThreadActions(post, replies);
@@ -422,12 +487,12 @@
     });
     content().querySelectorAll('[data-report-post],[data-report-reply]').forEach(button => button.addEventListener('click', async () => { if (!session) return focusLogin(); const reason = await ventPrompt('Why are you reporting this?', '', 'Report message'); if (!reason?.trim()) return; const payload={reporter_id:session.user.id,reason:reason.trim()}; if (button.hasAttribute('data-report-post')) payload.post_id=Number(button.dataset.reportPost); else payload.reply_id=Number(button.dataset.reportReply); const result=await db.from('reports').insert(payload); await ventMessage(result.error ? result.error.message : 'Report sent privately to moderators.', result.error ? 'Could not send report' : 'Report sent'); }));
     content().querySelectorAll('[data-edit-post],[data-edit-reply]').forEach(button => button.addEventListener('click', async () => { const isPost=button.hasAttribute('data-edit-post'); const id=Number(isPost?button.dataset.editPost:button.dataset.editReply); const current=isPost?post.body:replies.find(reply=>String(reply.id)===String(id))?.body; if(current==null)return; const body=await ventPrompt('Edit message',current,'Edit message'); if(!body?.trim())return; const result=await db.from(isPost?'posts':'replies').update({body:body.trim(),is_edited:true,updated_at:new Date().toISOString()}).eq('id',id); if(result.error)await ventMessage(result.error.message,'Could not edit message'); else { activity('Changes saved', 'Your message was updated.', () => renderThread(post.id)); renderThread(post.id); } }));
-    content().querySelectorAll('[data-delete-post],[data-delete-reply]').forEach(button => button.addEventListener('click', async () => { if(!await ventConfirm('Delete this permanently?'))return; const isPost=button.hasAttribute('data-delete-post'); const id=Number(isPost?button.dataset.deletePost:button.dataset.deleteReply); const result=await db.from(isPost?'posts':'replies').delete().eq('id',id); if(result.error)await ventMessage(result.error.message,'Could not delete message'); else { activity(isPost ? 'Post deleted' : 'Reply deleted', 'Your content has been removed.'); isPost?renderHome():renderThread(post.id); } }));
+    content().querySelectorAll('[data-delete-post],[data-delete-reply]').forEach(button => button.addEventListener('click', async () => { if(!await ventConfirm('Delete this permanently?'))return; const isPost=button.hasAttribute('data-delete-post'); const id=Number(isPost?button.dataset.deletePost:button.dataset.deleteReply); const item=isPost?post:replies.find(r=>String(r.id)===String(id));const result=await db.from(isPost?'posts':'replies').delete().eq('id',id); if(result.error)await ventMessage(result.error.message,'Could not delete message'); else { await removeImage(item?.image_path); if(isPost&&staff())await Promise.all(replies.map(r=>removeImage(r.image_path)));activity(isPost ? 'Post deleted' : 'Reply deleted', 'Your content has been removed.'); isPost?renderHome():renderThread(post.id); } }));
     content().querySelector('[data-lock]')?.addEventListener('click',async()=>{const result=await db.from('posts').update({is_locked:!post.is_locked}).eq('id',post.id);if(result.error)await ventMessage(result.error.message,'Could not update thread');else { activity(post.is_locked ? 'Discussion unlocked' : 'Discussion locked', 'Thread settings updated.', () => renderThread(post.id)); renderThread(post.id); }});
   }
 
   function focusLogin() { const tab=document.querySelector('[data-auth-tab="login"]');tab.click();document.getElementById('ventAuth').hidden=false;document.getElementById('ventAuth').scrollIntoView({behavior:'smooth'});authStatus('Log in to do that.');setTimeout(()=>document.querySelector('#ventLoginForm input[name="username"]').focus(),250); }
-  function openComposer() { if(!session)return focusLogin(); document.getElementById('ventComposer').showModal(); }
+  function openComposer() { if(!session)return focusLogin();if(banned)return ventMessage('Your posting access is suspended.');document.getElementById('ventComposer').showModal(); }
 
   async function friendshipWith(userId) {
     if(!session||userId===session.user.id)return null;
@@ -444,8 +509,24 @@
     else if(!mine&&friendship.status==='pending'&&friendship.addressee_id===session.user.id)action=`<button class="vent-action" data-accept-friend>Accept friend request</button><button class="vent-action" data-remove-friend>Decline</button>`;
     else if(!mine&&friendship.status==='pending')action=`<button class="vent-action" disabled>Friend request sent</button><button class="vent-action" data-remove-friend>Cancel request</button>`;
     else if(!mine&&friendship.status==='accepted')action=`<button class="vent-action" data-message-user>Message</button><button class="vent-action" data-remove-friend>Remove friend</button>`;
-    content().innerHTML=`<div class="vent-profile"><h2>${esc(person.username)}</h2><p>Joined ${when(person.joined_at)} · ${postsResult.count||0} discussions</p><p>${esc(person.bio)||'<span class="vent-meta">No bio yet.</span>'}</p><div class="vent-profile-actions">${action}</div>${mine?`<form id="ventProfileForm"><label>Bio<textarea name="bio" maxlength="300">${esc(person.bio)}</textarea></label><button class="vent-action" type="submit">Save profile</button></form>`:''}</div>`;
-    content().querySelector('#ventProfileForm')?.addEventListener('submit',async e=>{e.preventDefault();const bio=new FormData(e.currentTarget).get('bio').trim();const result=await db.from('profiles').update({bio}).eq('id',session.user.id);if(result.error)await ventMessage(result.error.message,'Could not save profile');else{profile.bio=bio;status('Profile saved.');activity('Profile updated', 'Your changes have been saved.', () => renderProfile());}});
+    if(blocked.has(userId))action='';
+    content().innerHTML=`<div class="vent-profile">${imageMarkup(person.avatar_path,true)}<h2>${esc(person.username)}</h2><p>Joined ${when(person.joined_at)} · ${postsResult.count||0} discussions</p><p>${esc(person.bio)||'<span class="vent-meta">No bio yet.</span>'}</p><div class="vent-profile-actions">${action}${!mine?`<button class="vent-action" data-block-user>${blocked.has(userId)?'Unblock':'Block user'}</button>`:''}</div>${mine?`<form id="ventProfileForm"><label>Bio<textarea name="bio" maxlength="300">${esc(person.bio)}</textarea></label>${imageInput('avatar')}<label><input type="checkbox" name="removeAvatar"> Remove profile picture</label><button class="vent-action" type="submit">Save profile</button></form>`:''}</div>`;
+    content().querySelector('#ventProfileForm')?.addEventListener('submit',async e=>{
+      e.preventDefault();const form=e.currentTarget,button=form.querySelector('[type=submit]');if(button.disabled)return;button.disabled=true;
+      const bio=form.elements.bio.value.trim();let path=null,saved=false;
+      try{
+        const patch={bio};if(form.elements.removeAvatar.checked)patch.avatar_path=null;else if(form.elements.avatar.files[0]){path=await uploadImage(form.elements.avatar.files[0]);patch.avatar_path=path;}
+        const r=await db.from('profiles').update(patch).eq('id',session.user.id);if(r.error)throw r.error;
+        saved=true;Object.assign(profile,patch);if('avatar_path'in patch&&person.avatar_path!==patch.avatar_path)await removeImage(person.avatar_path);
+        activity('Profile updated','Your changes have been saved.',()=>renderProfile());renderProfile();
+      }catch(error){if(!saved)await removeImage(path);await ventMessage(error.message,'Could not save profile');}finally{button.disabled=false;}
+    });
+    content().querySelector('[data-block-user]')?.addEventListener('click',async()=>{
+      const wasBlocked=blocked.has(userId);
+      if(!wasBlocked&&!await ventDialog({title:'Block user',message:'Hide their posts and stop messages and friend requests? This also removes your friendship.',confirmText:'Block'}))return;
+      const r=wasBlocked?await db.from('vent_blocks').delete().eq('user_id',session.user.id).eq('blocked_id',userId):await db.from('vent_blocks').insert({user_id:session.user.id,blocked_id:userId});
+      if(r.error)return ventMessage(r.error.message);await loadCommunityState();renderProfile(userId);
+    });
     content().querySelector('[data-add-friend]')?.addEventListener('click',async()=>{const result=await db.from('friendships').insert({requester_id:session.user.id,addressee_id:userId});if(result.error)await ventMessage(result.error.message,'Could not add friend');else { activity('Friend request sent', `Your friend request to ${person.username} was sent.`, renderFriends); renderProfile(userId); }});
     content().querySelector('[data-accept-friend]')?.addEventListener('click',async()=>{const result=await db.from('friendships').update({status:'accepted',updated_at:new Date().toISOString()}).eq('id',friendship.id);if(result.error)await ventMessage(result.error.message,'Could not accept request');else { activity('Friend added', `You and ${person.username} are now friends.`, renderFriends); renderProfile(userId); }});
     content().querySelector('[data-remove-friend]')?.addEventListener('click',async()=>{if(!await ventDialog({title:'Remove friend',message:'Remove this connection?',confirmText:'Remove',danger:true}))return;const result=await db.from('friendships').delete().eq('id',friendship.id);if(result.error)await ventMessage(result.error.message,'Could not remove friend');else { activity('Connection removed', 'Your friend list has been updated.', renderFriends); renderProfile(userId); }});
@@ -463,11 +544,56 @@
     const result=await db.from('reports').select('*,profiles!reports_reporter_id_fkey(username)').order('created_at',{ascending:false});
     if(result.error)return showError(result.error);
     content().innerHTML=`<div class="vent-board-head"><h2>Moderation Queue</h2><span>${result.data.filter(r=>r.status==='open').length} open</span></div><div class="vent-moderation">${result.data.length?result.data.map(report=>`<article class="vent-report"><b>Report #${report.id}</b> · ${esc(report.status)}<p>${esc(report.reason)}</p><span class="vent-meta">by ${esc(report.profiles?.username)} · ${when(report.created_at)}</span><br><button class="vent-action" data-review="${report.id}">Mark reviewed</button>${report.post_id?`<button class="vent-action" data-post="${report.post_id}">Open post</button>`:''}</article>`).join(''):'<div class="vent-empty">No reports.</div>'}</div>`;
-    content().querySelectorAll('[data-review]').forEach(b=>b.addEventListener('click',async()=>{await db.from('reports').update({status:'reviewed'}).eq('id',Number(b.dataset.review));renderModeration();}));
+    content().insertAdjacentHTML('afterbegin','<div class="vent-board-head"><h2>Admin panel</h2><button class="vent-action" data-manage-users>Manage users</button></div>');
+    content().querySelector('[data-manage-users]').onclick=renderAdminUsers;
+    content().querySelectorAll('[data-review]').forEach(b=>b.addEventListener('click',async()=>{const r=await db.from('reports').update({status:'reviewed'}).eq('id',Number(b.dataset.review));if(r.error)return ventMessage(r.error.message);renderModeration();}));
     content().querySelectorAll('[data-post]').forEach(b=>b.addEventListener('click',()=>renderThread(Number(b.dataset.post))));
+    for(const report of result.data.filter(r=>r.reply_id)){
+      const card=content().querySelector('[data-review="'+report.id+'"]')?.closest('.vent-report');
+      if(!card)continue;
+      const button=document.createElement('button');button.className='vent-action';button.textContent='Open reported reply';card.append(button);
+      button.onclick=async()=>{const r=await db.from('replies').select('post_id').eq('id',report.reply_id).maybeSingle();if(r.error||!r.data)return ventMessage('Reply no longer available.');await renderThread(r.data.post_id);document.getElementById('vent-ref-R'+report.reply_id)?.scrollIntoView({block:'center'});};
+    }
   }
 
-  async function refreshCurrent() { if(currentView.type==='thread')return renderThread(currentView.postId);if(currentView.type==='category')return renderCategory(currentView.categoryId,currentView.query);if(currentView.type==='profile')return renderProfile(currentView.userId);if(currentView.type==='friends')return renderFriends();if(currentView.type==='messages')return renderMessages();if(currentView.type==='conversation')return renderConversation(currentView.userId);if(currentView.type==='moderation')return renderModeration();return renderHome(); }
+  async function renderAdminUsers(query=''){
+    if(!staff())return;currentView={type:'adminUsers',query};
+    let request=db.from('profiles').select('id,username,role').order('username').limit(100);
+    if(query)request=request.ilike('username','%'+query.replace(/[^A-Za-z0-9_]/g,'')+'%');
+    const [people,bans]=await Promise.all([request,db.from('vent_bans').select('*')]);
+    if(people.error||bans.error)return showError(people.error||bans.error);
+    const known=new Map(bans.data.map(b=>[b.user_id,b]));
+    content().innerHTML=`<div class="vent-board-head"><button class="vent-action" data-admin-back>‹ Reports</button><h2>Manage users</h2></div><form id="ventUserSearch"><input name="username" placeholder="Search username" value="${esc(query)}"><button type="submit">Search</button></form><div class="vent-social-list">${people.data.map(p=>{const ban=known.get(p.id),allowed=p.id!==session.user.id&&p.role!=='admin'&&(p.role!=='moderator'||profile.role==='admin');return `<article class="vent-report"><button data-profile="${p.id}">${esc(p.username)}</button> · ${esc(p.role)} ${ban?'<span class="vent-op-tag">Banned</span>':''}${ban?`<p>${esc(ban.reason)}</p>`:''}${allowed?`<button class="vent-action" data-ban-user="${p.id}">${ban?'Unban':'Ban user'}</button>`:''}</article>`;}).join('')||'<p>No users found.</p>'}</div>`;
+    content().querySelector('[data-admin-back]').onclick=renderModeration;
+    content().querySelector('#ventUserSearch').onsubmit=e=>{e.preventDefault();renderAdminUsers(e.currentTarget.elements.username.value);};
+    content().querySelectorAll('[data-profile]').forEach(b=>b.onclick=()=>renderProfile(b.dataset.profile));
+    content().querySelectorAll('[data-ban-user]').forEach(b=>b.onclick=async()=>{
+      const id=b.dataset.banUser,isBanned=known.has(id);
+      const reason=isBanned?'':await ventPrompt('Reason for ban','','Ban user');
+      if(!isBanned&&!reason?.trim())return;
+      if(!await ventDialog({title:isBanned?'Unban user':'Ban user',message:isBanned?'Restore their posting access?':'Suspend their posting, messaging and upload access?',confirmText:isBanned?'Unban':'Ban',danger:!isBanned}))return;
+      const r=await db.rpc('vent_set_ban',{target_user:id,ban_user:!isBanned,ban_reason:reason.slice(0,500)});
+      if(r.error)return ventMessage(r.error.message);renderAdminUsers(query);
+    });
+  }
+
+  async function renderBookmarks(){
+    if(!session)return focusLogin();currentView={type:'bookmarks'};
+    const r=await db.from('vent_bookmarks').select('post_id,posts(id,title,author_id,is_pinned,updated_at)').eq('user_id',session.user.id).order('created_at',{ascending:false});
+    if(r.error)return showError(r.error);
+    content().innerHTML=`<div class="vent-board-head"><h2>Bookmarks</h2></div><div class="vent-social-list">${r.data.filter(x=>x.posts&&!blocked.has(x.posts.author_id)).map(x=>`<article class="vent-report"><button data-post="${x.post_id}">${esc(x.posts.title)}</button> <span class="vent-meta">${when(x.posts.updated_at)}</span> <button class="vent-action" data-remove-bookmark="${x.post_id}">Remove</button></article>`).join('')||'<div class="vent-empty">No saved threads yet.</div>'}</div>`;
+    content().querySelectorAll('[data-post]').forEach(b=>b.onclick=()=>renderThread(Number(b.dataset.post)));
+    content().querySelectorAll('[data-remove-bookmark]').forEach(b=>b.onclick=async()=>{const r=await db.from('vent_bookmarks').delete().eq('user_id',session.user.id).eq('post_id',Number(b.dataset.removeBookmark));if(r.error)return ventMessage(r.error.message);renderBookmarks();});
+  }
+  async function renderBlockedUsers(){
+    if(!session)return focusLogin();currentView={type:'blocked'};
+    const r=await db.from('vent_blocks').select('blocked_id,person:profiles!vent_blocks_blocked_id_fkey(username)').eq('user_id',session.user.id);
+    if(r.error)return showError(r.error);
+    content().innerHTML=`<div class="vent-board-head"><h2>Blocked users</h2></div><div class="vent-social-list">${r.data.map(x=>`<article class="vent-report">${esc(x.person?.username)} <button class="vent-action" data-unblock="${x.blocked_id}">Unblock</button></article>`).join('')||'<div class="vent-empty">No blocked users.</div>'}</div>`;
+    content().querySelectorAll('[data-unblock]').forEach(b=>b.onclick=async()=>{const r=await db.from('vent_blocks').delete().eq('user_id',session.user.id).eq('blocked_id',b.dataset.unblock);if(r.error)return ventMessage(r.error.message);await loadCommunityState();renderBlockedUsers();});
+  }
+
+  async function refreshCurrent() { if(currentView.type==='blocked')return renderBlockedUsers();if(currentView.type==='bookmarks')return renderBookmarks();if(currentView.type==='adminUsers')return renderAdminUsers(currentView.query);if(currentView.type==='thread')return renderThread(currentView.postId);if(currentView.type==='category')return renderCategory(currentView.categoryId,currentView.query);if(currentView.type==='profile')return renderProfile(currentView.userId);if(currentView.type==='friends')return renderFriends();if(currentView.type==='messages')return renderMessages();if(currentView.type==='conversation')return renderConversation(currentView.userId);if(currentView.type==='moderation')return renderModeration();return renderHome(); }
 
   async function start() {
     if(started)return; started=true; content().hidden=false;
@@ -554,6 +680,18 @@
     #ventForum .vent-preview-body { margin:9px 0; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.45; }
     #ventForum .vent-preview-footer { font-size:12px; }
     #ventForum .vent-reply-form textarea { min-height:110px; resize:vertical; }
+    #ventForum .vent-avatar { width:32px;height:32px;object-fit:cover;border:1px solid #a54879;vertical-align:middle; }
+    #ventForum .vent-profile>.vent-avatar { width:96px;height:96px; }
+    #ventForum .vent-image-link { display:block;width:fit-content;max-width:100%;margin:6px 0 10px; }
+    #ventForum .vent-image-link img { display:block;max-width:min(340px,100%);max-height:280px;object-fit:contain;border:1px solid #75425e; }
+    #ventForum .vent-catalogue { display:grid;grid-template-columns:repeat(auto-fill,minmax(min(180px,100%),1fr));gap:10px;align-items:stretch; }
+    #ventForum .vent-catalogue .vent-chan-preview { min-width:0;margin:0; }
+    #ventForum .vent-catalogue .vent-image-link { width:100%; }
+    #ventForum .vent-catalogue .vent-image-link img { width:100%;max-height:150px; }
+    #ventForum .vent-catalogue .vent-preview-body { max-height:6em;overflow:hidden; }
+    .vent-image-field { display:grid;gap:5px;min-width:0; }
+    .vent-image-field input { max-width:100%;min-width:0; }
+    .vent-image-field small { color:#bc97b5;font-size:11px; }
     @media(max-width:650px){#ventForum .vent-replies-tree{padding-left:6px}#ventForum .vent-chan-post{padding:9px}#ventForum .vent-chan-reply{width:100%;min-width:0}#ventForum .vent-post-number{margin-left:0}}
   `;
   document.head.append(threadStyle);
@@ -585,7 +723,24 @@
   signupForm.addEventListener('submit',event=>{event.preventDefault();const form=event.currentTarget;withAuthButton(form,async()=>{if(!db)throw new Error('punkch4t is still connecting. Try again in a moment.');const data=new FormData(form);const username=data.get('username').trim();const email=data.get('email').trim();if(!/^[A-Za-z0-9_]{3,20}$/.test(username))throw new Error('Use 3–20 letters, numbers or underscores.');if(legacyEmail(email))throw new Error('Please enter a real email address.');if(data.get('password')!==data.get('confirm'))throw new Error('Passwords do not match.');authStatus('Checking username…');const existing=await db.from('profiles').select('id').ilike('username',username.replace(/_/g,'\\_')).limit(1);if(existing.error)throw existing.error;if(existing.data.length)throw new Error('That username is already taken.');authStatus('Creating account…');const result=await db.auth.signUp({email,password:data.get('password'),options:{data:{username},emailRedirectTo:authRedirect}});if(result.error)throw result.error;form.reset();if(!result.data.session){setAuthMode('login');loginName.value=email;authStatus('Check your email for a confirmation link, then log in.','success');activity('Check your email', 'Follow the confirmation link to finish joining punkch4t.');return;}authStatus(`Welcome, ${username}. Your account is ready.`,'success');notifyWelcome(result.data.user, username);});});
   forgotForm.addEventListener('submit',event=>{event.preventDefault();const form=event.currentTarget;withAuthButton(form,async()=>{if(!db)throw new Error('punkch4t is still connecting.');const email=new FormData(form).get('email').trim();if(legacyEmail(email))throw new Error('Older username-only accounts need a real email before password recovery.');authStatus('Sending reset link…');const result=await db.auth.resetPasswordForEmail(email,{redirectTo:authRedirect});if(result.error)throw result.error;authStatus('If an account exists, check your email for a reset link.','success');activity('Password reset requested', 'Check your email for a reset link.');});});
   resetForm.addEventListener('submit',event=>{event.preventDefault();const form=event.currentTarget;withAuthButton(form,async()=>{if(!recovering||!session)throw new Error('This reset link is no longer valid. Request a new one.');const data=new FormData(form);if(data.get('password')!==data.get('confirm'))throw new Error('Passwords do not match.');const result=await db.auth.updateUser({password:data.get('password')});if(result.error)throw result.error;recovering=false;form.reset();setAuthMode('login');await loadIdentity();activity('Password updated', 'Your new password has been saved.');await ventMessage('Your password has been updated. You are now logged in.','Password updated');});});
-  document.getElementById('ventPostForm').addEventListener('submit',async event=>{event.preventDefault();if(event.submitter?.value==='cancel')return;event.preventDefault();if(!session)return focusLogin();const form=event.currentTarget;const submit=form.querySelector('[type="submit"]');if(submit?.disabled)return;if(submit)submit.disabled=true;const userId=session.user.id;const data=new FormData(form);let result;try{result=await db.from('posts').insert({author_id:userId,category_id:Number(data.get('category')),title:data.get('title').trim(),body:data.get('body').trim()}).select('id').single();}catch(error){return ventMessage(error.message,'Could not create post');}finally{if(submit)submit.disabled=false;}if(result.error)return ventMessage(result.error.message,'Could not create post');document.getElementById('ventComposer').close();form.reset();renderThread(result.data.id);notifyPublishedPost(result.data.id,userId).catch(()=>{if(session?.user.id===userId)activity('Post published','Your new discussion is live.',()=>renderThread(result.data.id));});});
+  const postForm=document.getElementById('ventPostForm');
+  postForm.querySelector('textarea').closest('label').insertAdjacentHTML('afterend',imageInput());
+  postForm.elements.body.required=false;
+  postForm.addEventListener('submit',async event=>{
+    event.preventDefault();if(event.submitter?.value==='cancel')return;if(!session)return focusLogin();if(banned)return ventMessage('Your posting access is suspended.');
+    const form=event.currentTarget,submit=form.querySelector('[type="submit"]');if(submit.disabled)return;
+    const userId=session.user.id,data=new FormData(form),body=data.get('body').trim(),file=form.elements.image.files[0];
+    if(!body&&!file)return ventMessage('Write something or attach an image.');
+    submit.disabled=true;let path=null,published=false;
+    try{path=await uploadImage(file);const result=await db.from('posts').insert({author_id:userId,category_id:Number(data.get('category')),title:data.get('title').trim(),body:body||'[Image]',image_path:path}).select('id').single();
+      if(result.error)throw result.error;published=true;document.getElementById('ventComposer').close();form.reset();renderThread(result.data.id);
+      notifyPublishedPost(result.data.id,userId).catch(()=>{if(session?.user.id===userId)activity('Post published','Your new discussion is live.',()=>renderThread(result.data.id));});
+    }catch(error){if(!published)await removeImage(path);await ventMessage(error.message,'Could not create post');}finally{submit.disabled=false;}
+  });
+  const bookmarksButton=document.createElement('button');bookmarksButton.type='button';bookmarksButton.textContent='Bookmarks';bookmarksButton.onclick=renderBookmarks;
+  document.getElementById('ventProfileBtn').after(bookmarksButton);
+  const blockedButton=document.createElement('button');blockedButton.type='button';blockedButton.textContent='Blocked users';blockedButton.onclick=renderBlockedUsers;bookmarksButton.after(blockedButton);
+  document.getElementById('ventModerateBtn').firstChild.textContent='Admin ';
   document.getElementById('ventComposerCancel').addEventListener('click',()=>document.getElementById('ventComposer').close());
   document.getElementById('ventHomeBtn').addEventListener('click',()=>{clearUnread('forum');renderHome();});
   document.getElementById('ventNewBtn').addEventListener('click',openComposer);
@@ -594,7 +749,7 @@
   document.getElementById('ventMessagesBtn').addEventListener('click',()=>{clearUnread('messages');renderMessages();});
   document.getElementById('ventModerateBtn').addEventListener('click',()=>{clearUnread('moderation');renderModeration();});
   document.getElementById('ventLogoutBtn').addEventListener('click',async()=>{const result=await db.auth.signOut();if(!result.error)activity('Logged out','You have signed out of punkch4t.');});
-  document.getElementById('ventSearchForm').addEventListener('submit',async event=>{event.preventDefault();const query=document.getElementById('ventSearchInput').value.trim();if(!query)return renderHome();status('Searching…');const result=await db.from('posts').select('id,title,created_at,profiles!posts_author_id_fkey(username),categories(name)').or(`title.ilike.%${query.replace(/[%_,()]/g,'')}%,body.ilike.%${query.replace(/[%_,()]/g,'')}%`).order('created_at',{ascending:false});if(result.error)return showError(result.error);content().innerHTML=`<div class="vent-board-head"><h2>Search: ${esc(query)}</h2><span>${result.data.length} result(s)</span></div><div class="vent-post-list">${result.data.map(post=>`<article class="vent-post-row"><div><button data-post="${post.id}">${esc(post.title)}</button><div class="vent-meta">${esc(post.categories?.name)} · by ${esc(post.profiles?.username)}</div></div><div></div><div class="vent-meta">${when(post.created_at)}</div></article>`).join('')||'<div class="vent-empty">Nothing found.</div>'}</div>`;content().querySelectorAll('[data-post]').forEach(b=>b.addEventListener('click',()=>renderThread(Number(b.dataset.post))));status('Search complete');});
+  document.getElementById('ventSearchForm').addEventListener('submit',async event=>{event.preventDefault();const query=document.getElementById('ventSearchInput').value.trim();if(!query||!categories[0])return renderHome();renderCategory(categories[0].id,query);});
   window.initVent=start;
   updateUnread();
   start();
