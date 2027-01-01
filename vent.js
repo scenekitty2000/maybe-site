@@ -117,7 +117,10 @@
     const heading = document.createElement('div');
     heading.className = 'vent-toast-title';
     const titleText = document.createElement('span');
-    titleText.textContent = `••• ${title}`;
+    const dot = document.createElement('span');
+    dot.setAttribute('aria-hidden', 'true');
+    dot.style.cssText = 'display:inline-block;width:8px;height:8px;border-radius:50%;background:#ff4baa;margin-right:7px;vertical-align:1px';
+    titleText.append(dot, document.createTextNode(title));
     const close = document.createElement('button');
     close.type = 'button'; close.textContent = '×'; close.setAttribute('aria-label', 'Dismiss notification');
     const body = document.createElement('button');
