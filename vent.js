@@ -536,17 +536,21 @@
   function renderProfileEditor(person) {
     if(!session||person.id!==session.user.id)return;
     const view={type:'profileEdit',userId:person.id};currentView=view;
-    content().innerHTML=`<div class="vent-profile vent-profile-editor"><div class="vent-board-head"><h2>Edit profile</h2></div><div class="vent-avatar-preview">${imageMarkup(person.avatar_path,true)}<strong>${esc(person.username)}</strong></div><form id="ventProfileForm"><label>Bio<textarea name="bio" maxlength="300">${esc(person.bio)}</textarea></label>${imageInput('avatar')}<label class="vent-avatar-option"><input type="checkbox" name="removeAvatar"> <span>Use default profile picture</span></label><div class="vent-profile-actions"><button class="vent-action" type="submit">Save profile</button><button class="vent-action" type="button" data-cancel-profile>Cancel</button></div></form></div>`;
+    const legacy=legacyEmail(session.user.email||'');
+    content().innerHTML=`<div class="vent-profile vent-profile-editor"><div class="vent-board-head"><h2>Edit profile</h2></div><form id="ventProfileForm"><div class="vent-avatar-preview">${imageMarkup(person.avatar_path,true)}<div class="vent-avatar-controls"><strong>Profile picture</strong><button class="vent-action" type="button" data-change-avatar>Change profile picture</button><input type="file" name="avatar" accept="image/jpeg,image/png,image/gif,image/webp" hidden aria-label="Choose profile picture"><small class="vent-meta">JPG, PNG, GIF or WebP. Max 5 MB.</small><span class="vent-meta" data-avatar-filename></span></div></div><label class="vent-avatar-option"><input type="checkbox" name="removeAvatar"> <span>Use default profile picture</span></label><label>Username<input name="username" type="text" value="${esc(person.username)}" required minlength="3" maxlength="20" pattern="[A-Za-z0-9_]{3,20}" autocomplete="off" ${legacy?'readonly':''}><small class="vent-meta">${legacy?'Username changes are unavailable for username-only accounts.':'Use 3–20 letters, numbers or underscores.'}</small></label><label>Bio<textarea name="bio" maxlength="300">${esc(person.bio)}</textarea></label><div class="vent-profile-actions"><button class="vent-action" type="submit">Save profile</button><button class="vent-action" type="button" data-cancel-profile>Cancel</button></div></form></div>`;
     const form=content().querySelector('#ventProfileForm'),preview=content().querySelector('.vent-avatar-preview');
     const checkbox=form.elements.removeAvatar,fileInput=form.elements.avatar,cancel=form.querySelector('[data-cancel-profile]');
+    const filename=form.querySelector('[data-avatar-filename]');
+    form.querySelector('[data-change-avatar]').addEventListener('click',()=>fileInput.click());
     checkbox.addEventListener('change',()=>{
-      if(checkbox.checked)fileInput.value='';
+      if(checkbox.checked){fileInput.value='';filename.textContent='';}
       preview.querySelector('.vent-avatar').outerHTML=imageMarkup(checkbox.checked?null:person.avatar_path,true);
     });
     fileInput.addEventListener('change',()=>{
       if(fileInput.files.length)checkbox.checked=false;
       preview.querySelector('.vent-avatar').outerHTML=imageMarkup(person.avatar_path,true);
       const file=fileInput.files[0];
+      filename.textContent=file?.name||'';
       if(!file||!imageTypes[file.type]||file.size>5242880)return;
       const reader=new FileReader();
       reader.onload=()=>{
@@ -560,15 +564,17 @@
     form.addEventListener('submit',async e=>{
       e.preventDefault();const button=form.querySelector('[type=submit]');if(button.disabled)return;
       if(!session||session.user.id!==person.id)return focusLogin();
-      const bio=form.elements.bio.value.trim(),file=fileInput.files[0],useDefault=checkbox.checked,oldAvatar=person.avatar_path;
+      const username=form.elements.username.value.trim(),bio=form.elements.bio.value.trim(),file=fileInput.files[0],useDefault=checkbox.checked,oldAvatar=person.avatar_path;
+      if(!/^[A-Za-z0-9_]{3,20}$/.test(username))return ventMessage('Use 3–20 letters, numbers or underscores.','Invalid username');
+      if(legacy&&username!==person.username)return ventMessage('Username changes are unavailable for username-only accounts.');
       const fields=[...form.elements];fields.forEach(field=>field.disabled=true);let path=null,saved=false;
       try{
-        const patch={bio};if(useDefault)patch.avatar_path=null;else if(file){path=await uploadImage(file);patch.avatar_path=path;}
+        const patch={bio};if(username!==person.username)patch.username=username;if(useDefault)patch.avatar_path=null;else if(file){path=await uploadImage(file);patch.avatar_path=path;}
         if(session?.user.id!==person.id)throw new Error('Please log in again.');
-        const r=await db.from('profiles').update(patch).eq('id',person.id);if(r.error)throw r.error;
-        saved=true;if(profile?.id===person.id)Object.assign(profile,patch);if('avatar_path'in patch&&oldAvatar!==patch.avatar_path)await removeImage(oldAvatar);
+        const r=await db.from('profiles').update(patch).eq('id',person.id).select('id,username').single();if(r.error)throw r.error;
+        saved=true;if(profile?.id===person.id){Object.assign(profile,patch);document.getElementById('ventUserStatus').textContent=`Signed in: ${profile.username}${banned?' · Posting suspended':''}`;}if('avatar_path'in patch&&oldAvatar!==patch.avatar_path)await removeImage(oldAvatar);
         activity('Profile updated','Your changes have been saved.',()=>renderProfile());if(currentView===view)await renderProfile(person.id);
-      }catch(error){if(!saved)await removeImage(path);await ventMessage(error.message,'Could not save profile');}finally{fields.forEach(field=>field.disabled=false);}
+      }catch(error){if(!saved)await removeImage(path);await ventMessage(error.code==='23505'?'That username is already taken.':error.message,'Could not save profile');}finally{fields.forEach(field=>field.disabled=false);}
     });status('Ready');
   }
 
@@ -727,6 +733,9 @@
     #ventForum .vent-preview-info .vent-meta .vent-avatar,#ventForum .vent-table .vent-avatar { width:25px;height:25px; }
     #ventForum .vent-profile>.vent-avatar,#ventForum .vent-avatar-preview>.vent-avatar { width:96px;height:96px; }
     #ventForum .vent-avatar-preview { display:flex;align-items:center;gap:14px;margin:12px 0; }
+    #ventForum .vent-avatar-controls { display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-width:0; }
+    #ventForum .vent-avatar-controls [data-avatar-filename] { overflow-wrap:anywhere; }
+    #ventForum .vent-avatar-controls input[hidden] { display:none; }
     #ventForum .vent-profile-editor form .vent-avatar-option { display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:9px;align-self:start;width:fit-content;cursor:pointer; }
     #ventForum .vent-profile-editor input[type=checkbox] { appearance:none;display:inline-grid;place-content:center;width:17px;height:17px;min-width:17px;flex:0 0 17px;margin:0;padding:0;border:1px solid #a54879;border-radius:2px;background:#140d18;cursor:pointer; }
     #ventForum .vent-profile-editor input[type=checkbox]:checked { background:#ff4baa;border-color:#ff4baa; }
