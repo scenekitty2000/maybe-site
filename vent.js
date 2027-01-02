@@ -221,6 +221,7 @@
       badge.hidden = total === 0;
     });
     [['ventForumBadge','forum'],['ventProfileBadge','profile'],['ventFriendsBadge','friends'],['ventMessagesBadge','messages'],['ventModerationBadge','moderation']].forEach(([id,key]) => { const badge=document.getElementById(id); badge.textContent=unread[key]>99?'99+':String(unread[key]); badge.hidden=unread[key]===0; });
+    syncNavAccount();
   }
 
   function clearUnread(section) { if (!section) return; unread[section] = 0; updateUnread(); }
@@ -421,6 +422,7 @@
     document.getElementById('ventLogoutBtn').hidden = !session;
     document.getElementById('ventModerateBtn').hidden = !staff();
     document.getElementById('ventModerateBtn').firstChild.textContent=owner()?'Owner ': 'Admin ';
+    syncNavAccount();
     document.getElementById('ventUserStatus').textContent = profile ? `Signed in: ${profile.username}${banned?' · Posting suspended':''}` : 'Guest';
   }
 
@@ -707,7 +709,7 @@
         const patch={bio};if(username!==person.username)patch.username=username;if(useDefault)patch.avatar_path=null;else if(file){path=await uploadImage(file);patch.avatar_path=path;}
         if(session?.user.id!==person.id)throw new Error('Please log in again.');
         const r=await db.from('profiles').update(patch).eq('id',person.id).select('id,username').single();if(r.error)throw r.error;
-        saved=true;if(profile?.id===person.id){Object.assign(profile,patch);document.getElementById('ventUserStatus').textContent=`Signed in: ${profile.username}${banned?' · Posting suspended':''}`;}if('avatar_path'in patch&&oldAvatar!==patch.avatar_path)await removeImage(oldAvatar);
+        saved=true;if(profile?.id===person.id){Object.assign(profile,patch);document.getElementById('ventUserStatus').textContent=`Signed in: ${profile.username}${banned?' · Posting suspended':''}`;syncNavAccount();}if('avatar_path'in patch&&oldAvatar!==patch.avatar_path)await removeImage(oldAvatar);
         activity('Profile updated','Your changes have been saved.',()=>renderProfile());if(currentView===view)await renderProfile(person.id);
       }catch(error){if(!saved)await removeImage(path);await ventMessage(error.code==='23505'?'That username is already taken.':error.message,'Could not save profile');}finally{fields.forEach(field=>field.disabled=false);}
     });status('Ready');
@@ -913,6 +915,26 @@
   document.head.append(authStyle);
   const threadStyle = document.createElement('style');
   threadStyle.textContent = `
+    #ivent .vent-menu { gap:4px; padding:7px 0; align-items:center; background:transparent; border-bottom:1px solid #75425e; }
+    #ivent .vent-menu button { color:#d9bfD2; background:transparent; border:1px solid transparent; border-radius:0; padding:9px 12px; font-size:13px; font-weight:600; }
+    #ivent .vent-menu button:hover,#ivent .vent-menu button:focus-visible { color:#ffaad8; background:#45243b; outline:0; }
+    #ivent .vent-menu button:focus-visible { outline:1px solid #ff4baa; outline-offset:-2px; }
+    #ivent .vent-menu>button.vent-nav-current { color:#ff9ed5; border-bottom:2px solid #ff4baa; padding-bottom:8px; }
+    #ivent .vent-menu #ventNewBtn { color:#ffb2dc; background:#402137; border:1px solid #935078; margin-left:auto; }
+    #ivent .vent-menu #ventNewBtn:hover,#ivent .vent-menu #ventNewBtn:focus-visible { background:#693053; color:#fff0fa; }
+    #ivent .vent-account { position:relative; min-width:0; max-width:100%; }
+    #ivent .vent-menu .vent-account-toggle { display:flex; align-items:center; gap:7px; min-width:0; max-width:100%; padding:5px 8px; color:#f5eaf2; }
+    #ivent .vent-account-toggle .vent-avatar { width:27px;height:27px;display:inline-flex;position:relative;overflow:hidden;border-radius:50%;border:1px solid #a54879;background:#492338;color:#ff4baa;flex:none; }
+    #ivent .vent-account-toggle .vent-avatar svg { width:100%;height:100%; }
+    #ivent .vent-account-toggle .vent-avatar img { position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:50%; }
+    #ivent .vent-account-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:135px; }
+    #ivent .vent-account-arrow { color:#ca8eb3; }
+    #ivent .vent-account-dot { width:7px;height:7px;border-radius:50%;background:#ff4baa;flex:none; }
+    #ivent .vent-account-toggle[aria-expanded=true],#ivent .vent-account-toggle.vent-nav-current { background:#45243b;color:#ff9ed5; }
+    #ivent #ventAccountLinks { position:absolute;right:0;top:calc(100% + 5px);z-index:100;min-width:170px;display:grid;gap:0;padding:4px;background:#211622;border:1px solid #935078;box-shadow:0 12px 22px #0d0714aa; }
+    #ivent #ventAccountLinks button { text-align:left;width:100%;padding:10px 9px; }
+    #ivent #ventAccountLinks #ventLogoutBtn { border-top:1px solid #75425e;color:#bc97b5; }
+    @media(max-width:650px){#ivent .vent-menu{gap:2px}#ivent .vent-menu button{padding:7px 6px;font-size:12px}#ivent .vent-menu>button.vent-nav-current{padding-bottom:6px}#ivent .vent-account-name{max-width:86px}#ivent .vent-menu #ventNewBtn{margin-left:0}#ivent .vent-account{margin-left:auto}}
     [data-hangout] .ho-controls { display:flex; flex-wrap:wrap; gap:7px; margin:14px 0; }
     [data-hangout] .ho-layout { display:grid; grid-template-columns:minmax(0,1.45fr) minmax(0,1fr); gap:16px; margin-top:14px; }
     [data-hangout] h3 { font-size:15px; margin:0 0 10px; }
@@ -1044,6 +1066,33 @@
   document.getElementById('ventProfileBtn').after(bookmarksButton);
   const blockedButton=document.createElement('button');blockedButton.type='button';blockedButton.textContent='Blocked users';blockedButton.onclick=renderBlockedUsers;bookmarksButton.after(blockedButton);
   const hangoutButton=document.createElement('button');hangoutButton.type='button';hangoutButton.textContent='da hangout';hangoutButton.onclick=renderHangout;document.getElementById('ventMessagesBtn').after(hangoutButton);
+  const nav=document.querySelector('.vent-menu');
+  const navHome=document.getElementById('ventHomeBtn'),navNew=document.getElementById('ventNewBtn'),navFriends=document.getElementById('ventFriendsBtn'),navMessages=document.getElementById('ventMessagesBtn');
+  const navProfile=document.getElementById('ventProfileBtn'),navOwner=document.getElementById('ventModerateBtn'),navLogout=document.getElementById('ventLogoutBtn');
+  navHome.firstChild.textContent='Forum ';navNew.textContent='+ New post';
+  const navAccount=document.createElement('div');navAccount.className='vent-account';
+  const navAccountButton=document.createElement('button');navAccountButton.type='button';navAccountButton.className='vent-account-toggle';navAccountButton.setAttribute('aria-expanded','false');navAccountButton.setAttribute('aria-controls','ventAccountLinks');
+  const navAccountLinks=document.createElement('div');navAccountLinks.id='ventAccountLinks';navAccountLinks.hidden=true;
+  navAccountLinks.append(navProfile,bookmarksButton,blockedButton,navOwner,navLogout);navAccount.append(navAccountButton,navAccountLinks);
+  nav.append(navHome,navFriends,navMessages,hangoutButton,navNew,navAccount);
+  function closeNavAccount(restore=false){navAccountLinks.hidden=true;navAccountButton.setAttribute('aria-expanded','false');if(restore)navAccountButton.focus();}
+  navAccountButton.onclick=()=>{if(!session)return focusLogin();const open=navAccountLinks.hidden;navAccountLinks.hidden=!open;navAccountButton.setAttribute('aria-expanded',String(open));};
+  navAccountLinks.addEventListener('click',e=>{if(e.target.closest('button'))closeNavAccount(true);});
+  document.addEventListener('pointerdown',e=>{if(!navAccount.contains(e.target))closeNavAccount();});
+  document.addEventListener('focusin',e=>{if(!navAccount.contains(e.target))closeNavAccount();});
+  navAccount.addEventListener('keydown',e=>{if(e.key==='Escape'&&!navAccountLinks.hidden){e.preventDefault();e.stopPropagation();closeNavAccount(true);}});
+  function syncNavAccount(){
+    const name=profile?.username||'My account',markup=session?`${imageMarkup(profile?.avatar_path,true)}<span class="vent-account-name">${esc(name)}</span><span aria-hidden="true" class="vent-account-arrow">⌄</span><span class="vent-account-dot" ${unread.profile+(staff()?unread.moderation:0)>0?'':'hidden'}></span>`:'Log in';
+    if(navAccountButton.dataset.markup!==markup){navAccountButton.innerHTML=markup;navAccountButton.dataset.markup=markup;}
+    navAccountButton.setAttribute('aria-label',session?'Account menu for '+name:'Log in');
+    if(!session)closeNavAccount();
+  }
+  function syncNavView(){
+    const type=currentView.type;
+    const active=['home','category','thread'].includes(type)?navHome:type==='friends'?navFriends:['messages','conversation'].includes(type)?navMessages:type==='hangout'?hangoutButton:['profile','profileEdit','bookmarks','blocked','moderation','adminUsers','ownerBoards','ownerLog'].includes(type)?navAccountButton:null;
+    for(const b of [navHome,navFriends,navMessages,hangoutButton,navAccountButton]){b.classList.toggle('vent-nav-current',b===active);if(b===active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');}
+  }
+  new MutationObserver(syncNavView).observe(content(),{childList:true});syncNavView();
   hangout.audioBin=document.createElement('div');hangout.audioBin.hidden=true;document.body.append(hangout.audioBin);
   hangout.dock=document.createElement('div');hangout.dock.id='hoDock';hangout.dock.hidden=true;hangout.dock.innerHTML='<button type="button" data-ho-dock>da hangout</button><button type="button" data-ho-dock-mic>Unmute mic</button><button type="button" data-ho-dock-leave>Disconnect</button>';document.body.append(hangout.dock);
   hangout.dock.querySelector('[data-ho-dock]').onclick=()=>{const launcher=document.querySelector('[data-open-window="ivent"]');if(launcher)launcher.click();renderHangout();};
