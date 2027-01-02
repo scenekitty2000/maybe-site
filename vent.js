@@ -915,32 +915,25 @@
   document.head.append(authStyle);
   const threadStyle = document.createElement('style');
   threadStyle.textContent = `
-    /* Use the existing site photos instead of the checkerboard. Keep the
-       collage behind the interface and leave the banner unchanged. */
-    #ivent .window-body {
-      background-color:#201522;
-      background-image:
-        linear-gradient(110deg,#190d1bbd,#231226a6 46%,#1a0d1bc2),
-        url("assets/collage/IMG_4097.webp"),
-        url("assets/collage/IMG_2596.webp"),
-        url("assets/collage/marcy.webp"),
-        url("assets/collage/IMG_4090.webp"),
-        url("assets/collage/IMG_0819.webp"),
-        url("assets/collage/IMG_3024.webp"),
-        url("assets/collage/IMG_1216.webp"),
-        url("assets/collage/IMG_2847.webp");
-      background-size:100% 100%,36% auto,38% auto,24% auto,50% auto,45% auto,42% auto,35% auto,48% auto;
-      background-position:center,-4% 0%,98% -8%,97% 95%,53% 82%,0% 100%,22% 48%,100% 45%,49% 0%;
-      background-repeat:no-repeat;
-      background-attachment:scroll;
+    /* Feather each photo into the next, as on the main site. The decorative
+       layer stays behind the scrollable UI and never captures clicks. */
+    #ivent { isolation:isolate; }
+    #ivent .window-body { background:transparent; }
+    #ivent .vent-photo-collage { position:absolute; inset:var(--vent-header-height,36px) 0 0; z-index:-1; overflow:hidden; pointer-events:none; background:#211323; }
+    #ivent .vent-photo-collage img {
+      position:absolute; left:var(--x); top:var(--y); width:var(--w); height:var(--h);
+      max-width:none; object-fit:cover; object-position:var(--position,center); opacity:var(--opacity,.88);
+      transform:translate(-50%,-50%) rotate(var(--angle,0deg));
+      filter:blur(.65px) saturate(.88);
+      -webkit-mask-image:radial-gradient(ellipse at center,#000 15%,#000e 36%,#0009 55%,#0003 73%,transparent 88%);
+      mask-image:radial-gradient(ellipse at center,#000 15%,#000e 36%,#0009 55%,#0003 73%,transparent 88%);
+      -webkit-mask-repeat:no-repeat; mask-repeat:no-repeat;
     }
-    #ivent .vent-content { background:#20152280; }
+    #ivent .vent-photo-collage::after { content:''; position:absolute; inset:0; background:linear-gradient(115deg,#190d1ba6,#29132980 48%,#1a0d1ba8); }
+    #ivent .vent-content { background:#20152291; }
     #ivent .vent-status { background:#201522b8; }
     @media(max-width:650px){
-      #ivent .window-body{
-        background-size:100% 100%,65% auto,64% auto,40% auto,82% auto,72% auto,75% auto,65% auto,78% auto;
-        background-position:center,-20% 0%,140% 4%,110% 98%,80% 78%,-35% 100%,-14% 48%,120% 44%,54% 22%;
-      }
+      #ivent .vent-photo-collage img { width:calc(var(--w) * 1.35); height:calc(var(--h) * 1.12); }
     }
     #ivent .vent-menu { gap:4px; padding:7px 0; align-items:center; background:transparent; border-bottom:1px solid #75425e; }
     #ivent .vent-menu button { color:#d9bfD2; background:transparent; border:1px solid transparent; border-radius:0; padding:9px 12px; font-size:13px; font-weight:600; }
@@ -1047,6 +1040,29 @@
     @media(max-width:650px){#ventForum .vent-replies-tree{padding-left:6px}#ventForum .vent-chan-post{padding:9px}#ventForum .vent-chan-reply{width:100%;min-width:0}#ventForum .vent-post-number{margin-left:0}}
   `;
   document.head.append(threadStyle);
+  const photoWindow=document.getElementById('ivent');
+  const photoHeader=photoWindow.querySelector('.window-bar');
+  const photoCollage=document.createElement('div');
+  photoCollage.className='vent-photo-collage';photoCollage.setAttribute('aria-hidden','true');
+  const collagePhotos=[
+    ['IMG_2847.webp',48,19,66,74,-11,.68,'center 28%'],
+    ['IMG_0819.webp',15,80,64,96,-7,.80,'center 35%'],
+    ['IMG_3024.webp',25,44,66,76,9,.88,'center'],
+    ['IMG_1216.webp',85,53,58,78,-8,.80,'center'],
+    ['IMG_4090.webp',56,87,80,78,4,.90,'center'],
+    ['IMG_4097.webp',11,9,57,61,-8,.90,'center 24%'],
+    ['IMG_2596.webp',86,7,56,60,9,.88,'center'],
+    ['marcy.webp',96,91,36,48,12,.76,'center']
+  ];
+  for(const [file,x,y,w,h,angle,opacity,position] of collagePhotos){
+    const img=document.createElement('img');img.alt='';img.decoding='async';img.src='assets/collage/'+file;
+    for(const [key,value] of Object.entries({x:x+'%',y:y+'%',w:w+'%',h:h+'%',angle:angle+'deg',opacity,position}))img.style.setProperty('--'+key,String(value));
+    photoCollage.append(img);
+  }
+  photoWindow.prepend(photoCollage);
+  function sizePhotoCollage(){if(photoHeader.offsetHeight)photoWindow.style.setProperty('--vent-header-height',photoHeader.offsetHeight+'px');}
+  sizePhotoCollage();
+  if(typeof ResizeObserver!=='undefined')new ResizeObserver(sizePhotoCollage).observe(photoHeader);
   loginForm.append(forgotButton);
   const recoveryForms = document.createElement('div');
   recoveryForms.innerHTML = '<form id="ventForgotForm" hidden><label>Email address<input name="email" type="email" autocomplete="email" required maxlength="254"></label><button type="submit">Send reset link</button><button type="button" data-back-login>Back to log in</button></form><form id="ventResetForm" hidden><label>New password<input name="password" type="password" autocomplete="new-password" minlength="8" required></label><label>Confirm new password<input name="confirm" type="password" autocomplete="new-password" minlength="8" required></label><button type="submit">Reset password</button></form>';
