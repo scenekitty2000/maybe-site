@@ -17,7 +17,7 @@
   const staff = () => !banned && ['moderator', 'admin', 'owner'].includes(profile?.role);
   const owner = () => staff() && profile?.role==='owner';
   const imageTypes = {'image/jpeg':'jpg','image/png':'png','image/gif':'gif','image/webp':'webp'};
-  const imageInput = (name='image') => `<label class="vent-image-field">Image or GIF (optional, max 5 MB)<input type="file" name="${name}" accept="image/jpeg,image/png,image/gif,image/webp"><small>Images are public. Don't upload private photos.</small></label>`;
+  const imageInput = (name='image', label='Image or GIF (optional, max 5 MB)') => `<label class="vent-image-field">${label}<input type="file" name="${name}" accept="image/jpeg,image/png,image/gif,image/webp"><small>Images are public. Don't upload private photos.</small></label>`;
   const imageUrl = path => path && /^[0-9a-f-]{36}\/[0-9a-f-]{36}\.(jpg|png|gif|webp)$/.test(path) ? db.storage.from('punkch4t-images').getPublicUrl(path).data.publicUrl : '';
   const imageMarkup = (path, avatar=false) => {
     const url = imageUrl(path);
@@ -747,6 +747,7 @@
   document.head.append(authStyle);
   const threadStyle = document.createElement('style');
   threadStyle.textContent = `
+    #ventComposer, #ventComposer input, #ventComposer textarea, #ventComposer select, #ventComposer button, #ventComposer input::file-selector-button { border-radius:0; }
     #ventForum .vent-chan-thread { display:block; }
     #ventForum .vent-chan-post { display:block; padding:10px 13px; border:1px solid #68405a; border-radius:2px; margin:7px 0; max-width:100%; background:#301f31; overflow-wrap:anywhere; }
     #ventForum .vent-chan-op { background:#211622; border-color:#a54879; border-left:3px solid #ec55a7; }
@@ -832,7 +833,7 @@
   forgotForm.addEventListener('submit',event=>{event.preventDefault();const form=event.currentTarget;withAuthButton(form,async()=>{if(!db)throw new Error('punkch4t is still connecting.');const email=new FormData(form).get('email').trim();if(legacyEmail(email))throw new Error('Older username-only accounts need a real email before password recovery.');authStatus('Sending reset link…');const result=await db.auth.resetPasswordForEmail(email,{redirectTo:authRedirect});if(result.error)throw result.error;authStatus('If an account exists, check your email for a reset link.','success');activity('Password reset requested', 'Check your email for a reset link.');});});
   resetForm.addEventListener('submit',event=>{event.preventDefault();const form=event.currentTarget;withAuthButton(form,async()=>{if(!recovering||!session)throw new Error('This reset link is no longer valid. Request a new one.');const data=new FormData(form);if(data.get('password')!==data.get('confirm'))throw new Error('Passwords do not match.');const result=await db.auth.updateUser({password:data.get('password')});if(result.error)throw result.error;recovering=false;form.reset();setAuthMode('login');await loadIdentity();activity('Password updated', 'Your new password has been saved.');await ventMessage('Your password has been updated. You are now logged in.','Password updated');});});
   const postForm=document.getElementById('ventPostForm');
-  postForm.querySelector('textarea').closest('label').insertAdjacentHTML('afterend',imageInput());
+  postForm.querySelector('textarea').closest('label').insertAdjacentHTML('afterend',imageInput('image','Include an image or GIF in your post (optional, max 5 MB)'));
   postForm.elements.body.required=false;
   postForm.addEventListener('submit',async event=>{
     event.preventDefault();if(event.submitter?.value==='cancel')return;if(!session)return focusLogin();if(banned)return ventMessage('Your posting access is suspended.');
