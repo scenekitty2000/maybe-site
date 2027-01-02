@@ -43,6 +43,11 @@
   function hoNotice(message){hangout.notice=message;const n=hoPanel()?.querySelector('[data-ho-notice]');if(n)n.textContent=message;}
   function hoCanModerate(p){const ranks={member:0,moderator:1,admin:2,owner:3};return staff()&&!p.isLocal&&(ranks[profile?.role]??-1)>(ranks[hoMeta(p).role]??99);}
   function hoMicAllowed(){const p=hangout.room?.localParticipant?.permissions;return !p||p.canPublish!==false&&(!p.canPublishSources?.length||p.canPublishSources.includes(2));}
+  function hoSyncSpeaking(){
+    const speaking=new Set(hoParticipants().filter(p=>p.isSpeaking&&p.isMicrophoneEnabled).map(p=>p.identity));
+    for(const row of hoPanel()?.querySelectorAll('.ho-person')||[])row.classList.toggle('ho-speaking',speaking.has(row.dataset.identity));
+    for(const item of hangout.media.values())if(item.card)item.card.classList.toggle('ho-speaking',speaking.has(item.identity));
+  }
   function hoRenderControls(){
     const r=hangout.room,p=r?.localParticipant,connected=Boolean(r&&!hangout.joining),panel=hoPanel();
     const labels={join:hangout.joining?'Connecting…':'Join da hangout',mic:p?.isMicrophoneEnabled?'Mute mic':'Unmute mic',deaf:hangout.deaf?'Undeafen':'Deafen',cam:p?.isCameraEnabled?'Stop camera':'Camera',screen:p?.isScreenShareEnabled?'Stop sharing':'Share screen',ptt:hangout.ptt?'Push to talk: on':'Push to talk: off'};
@@ -60,12 +65,13 @@
     list.replaceChildren();
     if(!people.length){list.textContent='Join to see who is here.';return;}
     for(const p of people){
-      const row=document.createElement('article');row.className='ho-person';row.dataset.identity=p.identity;row.classList.toggle('ho-speaking',p.isSpeaking);
+      const row=document.createElement('article');row.className='ho-person';row.dataset.identity=p.identity;row.classList.toggle('ho-speaking',Boolean(p.isSpeaking&&p.isMicrophoneEnabled));
       row.innerHTML=`${imageMarkup(hoMeta(p).avatar_path,true)}<div class="ho-person-info"><b>${esc(hoName(p))}${p.isLocal?' (you)':''}</b><div class="vent-meta">${p.isMicrophoneEnabled?'Mic on':'Muted'}${p.isScreenShareEnabled?' · Streaming':''}${p.isCameraEnabled?' · Camera':''}</div></div>`;
       if(!p.isLocal){const label=document.createElement('label');label.className='ho-volume';label.textContent='Volume';const slider=document.createElement('input');slider.type='range';slider.min='0';slider.max='100';slider.value=String(hangout.volumes.get(p.identity)??100);slider.setAttribute('aria-label',`Volume for ${hoName(p)}`);slider.oninput=()=>{hangout.volumes.set(p.identity,Number(slider.value));hoAudioState();};label.append(slider);row.append(label);}
       if(hoCanModerate(p)){for(const [action,label] of [['mute','Server mute'],['unmute','Allow mic'],['kick','Kick']]){const b=document.createElement('button');b.type='button';b.className='vent-action';b.textContent=label;b.onclick=async()=>{if(!await ventDialog({title:label,message:`${label} ${hoName(p)}?`,confirmText:label,danger:action==='kick'}))return;try{await hangoutRequest(action,p.identity);hoNotice(`${label} applied.`);}catch(e){hoNotice(e.message);}};row.append(b);}}
       list.append(row);
     }
+    hoSyncSpeaking();
   }
   function hoAudioState(){for(const item of hangout.media.values())if(item.kind==='audio'){item.element.muted=hangout.deaf||blocked.has(item.identity);item.element.volume=(hangout.volumes.get(item.identity)??100)/100;}}
   function hoRemoveMedia(id){const item=hangout.media.get(id);if(!item)return;try{item.track.detach(item.element);}catch(_){}item.element.remove();item.card?.remove();hangout.media.delete(id);}
@@ -77,7 +83,7 @@
     element.playsInline=true;element.muted=true;
     const card=document.createElement('article');card.className='ho-stream';const name=document.createElement('div');name.className='ho-stream-title';name.textContent=`${hoName(p)} · ${pub.source===hangout.sdk.Track.Source.ScreenShare?'screen':'camera'}`;const watch=document.createElement('button');watch.type='button';watch.className='vent-action';watch.textContent=p.isLocal?'Hide preview':'Watch';element.hidden=!p.isLocal;watch.onclick=()=>{element.hidden=!element.hidden;watch.textContent=element.hidden?'Watch':'Hide preview';full.hidden=element.hidden;};const full=document.createElement('button');full.type='button';full.className='vent-action';full.textContent='Fullscreen';full.hidden=element.hidden;full.onclick=()=>{if(element.requestFullscreen)element.requestFullscreen().catch(()=>hoNotice('Fullscreen is unavailable.'));else if(element.webkitEnterFullscreen)element.webkitEnterFullscreen();};card.append(name,watch,element,full);item.card=card;hoRenderStreams();
   }
-  function hoRenderStreams(){const box=hoPanel()?.querySelector('[data-ho-streams]');if(!box)return;const cards=[...hangout.media.values()].filter(m=>m.card&&!blocked.has(m.identity)).map(m=>m.card);for(const old of [...box.children])if(!cards.includes(old))old.remove();for(const card of cards)if(card.parentNode!==box)box.append(card);box.hidden=!cards.length;}
+  function hoRenderStreams(){const box=hoPanel()?.querySelector('[data-ho-streams]');if(!box)return;const cards=[...hangout.media.values()].filter(m=>m.card&&!blocked.has(m.identity)).map(m=>m.card);for(const old of [...box.children])if(!cards.includes(old))old.remove();for(const card of cards)if(card.parentNode!==box)box.append(card);box.hidden=!cards.length;hoSyncSpeaking();}
   function hoSyncMedia(){for(const p of hoParticipants())for(const pub of p.trackPublications.values())if(pub.track)hoAttachMedia(pub.track,pub,p);for(const [id,m] of hangout.media)if(blocked.has(m.identity))hoRemoveMedia(id);hoAudioState();hoRenderStreams();}
   function hoRenderChat(){const log=hoPanel()?.querySelector('[data-ho-chat]');if(!log)return;log.replaceChildren();for(const m of hangout.chat.filter(m=>!blocked.has(m.id))){const line=document.createElement('div');line.className='ho-chat-line';const b=document.createElement('b');b.textContent=m.name;const t=document.createElement('span');t.textContent=m.text;line.append(b,t);log.append(line);}log.scrollTop=log.scrollHeight;}
   function hoAddChat(p,text){if(!p||blocked.has(p.identity)||typeof text!=='string'||!text.trim()||text.length>500)return;hangout.chat.push({id:p.identity,name:hoName(p),text:text.trim()});if(hangout.chat.length>100)hangout.chat.shift();hoRenderChat();}
@@ -92,7 +98,7 @@
         .on(E.LocalTrackPublished,(pub,p)=>{if(valid()){hoAttachMedia(pub.track,pub,p||r.localParticipant);hoRenderPeople();}}).on(E.LocalTrackUnpublished,pub=>{if(valid()){hoRemoveMedia(pub.trackSid);hoRenderStreams();hoRenderPeople();}})
         .on(E.ParticipantConnected,()=>{if(valid())hoRenderPeople();}).on(E.ParticipantDisconnected,p=>{if(valid()){for(const [id,m] of hangout.media)if(m.identity===p.identity)hoRemoveMedia(id);hoRenderPeople();hoRenderStreams();}})
         .on(E.TrackMuted,()=>{if(valid())hoRenderPeople();}).on(E.TrackUnmuted,()=>{if(valid())hoRenderPeople();})
-        .on(E.ActiveSpeakersChanged,()=>{if(valid()){const people=hoParticipants();for(const row of hoPanel()?.querySelectorAll('.ho-person')||[])row.classList.toggle('ho-speaking',Boolean(people.find(p=>p.identity===row.dataset.identity)?.isSpeaking));}})
+        .on(E.ActiveSpeakersChanged,()=>{if(valid())hoSyncSpeaking();})
         .on(E.ParticipantPermissionsChanged,()=>{if(valid()){if(!hoMicAllowed()){hangout.ptt=false;hangout.pttHeld=false;}hoRenderPeople();}})
         .on(E.DataReceived,(bytes,p,_kind,topic)=>{if(!valid()||topic!=='hangout-chat'||!p||bytes.length>2200)return;const now=Date.now();if(now-(hangout.incoming.get(p.identity)||0)<400)return;hangout.incoming.set(p.identity,now);try{hoAddChat(p,new TextDecoder().decode(bytes));}catch(_){}})
         .on(E.Reconnecting,()=>{if(valid())hoNotice('Reconnecting…');}).on(E.Reconnected,()=>{if(valid()){hoNotice('Connected.');hoSyncMedia();hoRenderPeople();}})
@@ -911,14 +917,18 @@
     [data-hangout] .ho-layout { display:grid; grid-template-columns:minmax(0,1.45fr) minmax(0,1fr); gap:16px; margin-top:14px; }
     [data-hangout] h3 { font-size:15px; margin:0 0 10px; }
     [data-hangout] .ho-person { display:flex; flex-wrap:wrap; align-items:center; gap:8px; border:1px solid #68405a; padding:10px; margin-bottom:6px; background:#281a29; }
-    [data-hangout] .ho-person.ho-speaking { border-color:#ff4baa; box-shadow:inset 3px 0 #ff4baa; }
-    [data-hangout] .ho-person.ho-speaking .vent-avatar { outline:2px solid #ff4baa; }
+    #ventForum [data-hangout] .ho-person .vent-avatar { outline:3px solid transparent; outline-offset:2px; transition:outline-color .1s ease,box-shadow .1s ease; }
+    #ventForum [data-hangout] .ho-person.ho-speaking .vent-avatar { outline-color:#ff4baa; box-shadow:0 0 9px 3px #ff4baa77; }
     [data-hangout] .ho-person-info { flex:1; min-width:80px; overflow-wrap:anywhere; }
     [data-hangout] .ho-volume { max-width:88px; font-size:10px; }
     [data-hangout] .ho-volume input { width:85px; accent-color:#ff4baa; padding:0; }
     [data-hangout] .ho-stream { border:1px solid #75425e; background:#170e19; padding:8px; margin-top:10px; }
     [data-hangout] .ho-stream-title { font-size:12px; margin-bottom:6px; }
-    [data-hangout] .ho-stream video { width:100%; max-height:340px; object-fit:contain; background:#100910; margin:6px 0; }
+    [data-hangout] .ho-stream video { width:100%; max-height:340px; object-fit:contain; background:#100910; margin:6px 0; outline:3px solid transparent; outline-offset:-3px; transition:outline-color .1s ease,box-shadow .1s ease; }
+    [data-hangout] .ho-stream.ho-speaking { border-color:#ff4baa; }
+    [data-hangout] .ho-stream.ho-speaking video { outline-color:#ff4baa; box-shadow:0 0 10px #ff4baa88; }
+    [data-hangout] .ho-stream video:fullscreen { max-height:none; width:100%; height:100%; }
+    [data-hangout] .ho-stream.ho-speaking video:fullscreen { border:4px solid #ff4baa; box-sizing:border-box; }
     [data-hangout] .ho-chat { border:1px solid #75425e; padding:12px; min-width:0; }
     [data-hangout] .ho-chat-log { height:230px; overflow:auto; overflow-wrap:anywhere; }
     [data-hangout] .ho-chat-line { display:grid; gap:3px; margin:8px 0; font-size:13px; }
