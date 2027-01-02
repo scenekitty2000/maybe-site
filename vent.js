@@ -16,6 +16,115 @@
   let banned = false, blocked = new Set(), catalogue = false;
   const staff = () => !banned && ['moderator', 'admin', 'owner'].includes(profile?.role);
   const owner = () => staff() && profile?.role==='owner';
+  // One shared LiveKit room, authenticated by the Supabase Edge Function.
+  const hangout = {
+    room:null, sdk:null, loading:null, joining:false, busy:false, epoch:0, userId:null,
+    deaf:false, ptt:false, pttHeld:false, volumes:new Map(), media:new Map(), chat:[], notice:'', timer:null,
+    audioBin:null, dock:null, lastMessage:0, incoming:new Map(),
+  };
+  function hangoutSdk(){
+    if(window.LivekitClient)return Promise.resolve(window.LivekitClient);
+    if(!hangout.loading)hangout.loading=new Promise((resolve,reject)=>{
+      const script=document.createElement('script');script.src='https://cdn.jsdelivr.net/npm/livekit-client@2.26.3/dist/livekit-client.umd.min.js';
+      script.onload=()=>window.LivekitClient?resolve(window.LivekitClient):reject(new Error('Voice service did not load.'));
+      script.onerror=()=>{script.remove();reject(new Error('Could not load the voice service.'));};document.head.append(script);
+    }).catch(e=>{hangout.loading=null;throw e;});
+    return hangout.loading;
+  }
+  async function hangoutRequest(action,target){
+    const result=await db.functions.invoke('hangout',{body:{action,...(target?{target}:{})}});
+    if(result.error){let message;try{message=(await result.error.context?.json())?.error;}catch(_){}throw new Error(message||'da hangout could not connect. Check that the voice service is set up.');}
+    if(result.data?.error)throw new Error(result.data.error);return result.data;
+  }
+  const hoPanel=()=>content().querySelector('[data-hangout]');
+  const hoParticipants=()=>hangout.room?[hangout.room.localParticipant,...hangout.room.remoteParticipants.values()]:[];
+  const hoName=p=>p?.name||'member';
+  function hoMeta(p){try{return JSON.parse(p.metadata||'{}');}catch(_){return {};}}
+  function hoNotice(message){hangout.notice=message;const n=hoPanel()?.querySelector('[data-ho-notice]');if(n)n.textContent=message;}
+  function hoCanModerate(p){const ranks={member:0,moderator:1,admin:2,owner:3};return staff()&&!p.isLocal&&(ranks[profile?.role]??-1)>(ranks[hoMeta(p).role]??99);}
+  function hoMicAllowed(){const p=hangout.room?.localParticipant?.permissions;return !p||p.canPublish!==false&&(!p.canPublishSources?.length||p.canPublishSources.includes(2));}
+  function hoRenderControls(){
+    const r=hangout.room,p=r?.localParticipant,connected=Boolean(r&&!hangout.joining),panel=hoPanel();
+    const labels={join:hangout.joining?'Connecting…':'Join da hangout',mic:p?.isMicrophoneEnabled?'Mute mic':'Unmute mic',deaf:hangout.deaf?'Undeafen':'Deafen',cam:p?.isCameraEnabled?'Stop camera':'Camera',screen:p?.isScreenShareEnabled?'Stop sharing':'Share screen',ptt:hangout.ptt?'Push to talk: on':'Push to talk: off'};
+    if(panel){
+      panel.querySelector('[data-ho-connection]').textContent=hangout.joining?'Connecting…':connected?`${hoParticipants().length} connected · worldwide`:'Not connected · worldwide';
+      for(const b of panel.querySelectorAll('[data-ho-action]')){const action=b.dataset.hoAction;if(labels[action])b.textContent=labels[action];b.hidden=action==='join'?connected:!connected;b.disabled=hangout.busy||hangout.joining||(action==='mic'&&(hangout.deaf||hangout.ptt||!hoMicAllowed()))||(action==='ptt'&&!hoMicAllowed());}
+      panel.querySelector('[data-ho-chat-form]').hidden=!connected;
+      panel.querySelector('[data-ho-ptt-key]').hidden=!connected||!hangout.ptt;
+    }
+    if(hangout.dock){hangout.dock.hidden=!connected;hangout.dock.querySelector('[data-ho-dock]').textContent=connected?`da hangout · ${hoParticipants().length}`:'da hangout';hangout.dock.querySelector('[data-ho-dock-mic]').textContent=labels.mic;hangout.dock.querySelector('[data-ho-dock-mic]').disabled=hangout.busy||hangout.ptt||hangout.deaf||!hoMicAllowed();}
+  }
+  function hoRenderPeople(){
+    hoRenderControls();const list=hoPanel()?.querySelector('[data-ho-people]');if(!list)return;
+    const people=hoParticipants().filter(p=>!blocked.has(p.identity));
+    list.replaceChildren();
+    if(!people.length){list.textContent='Join to see who is here.';return;}
+    for(const p of people){
+      const row=document.createElement('article');row.className='ho-person';row.dataset.identity=p.identity;row.classList.toggle('ho-speaking',p.isSpeaking);
+      row.innerHTML=`${imageMarkup(hoMeta(p).avatar_path,true)}<div class="ho-person-info"><b>${esc(hoName(p))}${p.isLocal?' (you)':''}</b><div class="vent-meta">${p.isMicrophoneEnabled?'Mic on':'Muted'}${p.isScreenShareEnabled?' · Streaming':''}${p.isCameraEnabled?' · Camera':''}</div></div>`;
+      if(!p.isLocal){const label=document.createElement('label');label.className='ho-volume';label.textContent='Volume';const slider=document.createElement('input');slider.type='range';slider.min='0';slider.max='100';slider.value=String(hangout.volumes.get(p.identity)??100);slider.setAttribute('aria-label',`Volume for ${hoName(p)}`);slider.oninput=()=>{hangout.volumes.set(p.identity,Number(slider.value));hoAudioState();};label.append(slider);row.append(label);}
+      if(hoCanModerate(p)){for(const [action,label] of [['mute','Server mute'],['unmute','Allow mic'],['kick','Kick']]){const b=document.createElement('button');b.type='button';b.className='vent-action';b.textContent=label;b.onclick=async()=>{if(!await ventDialog({title:label,message:`${label} ${hoName(p)}?`,confirmText:label,danger:action==='kick'}))return;try{await hangoutRequest(action,p.identity);hoNotice(`${label} applied.`);}catch(e){hoNotice(e.message);}};row.append(b);}}
+      list.append(row);
+    }
+  }
+  function hoAudioState(){for(const item of hangout.media.values())if(item.kind==='audio'){item.element.muted=hangout.deaf||blocked.has(item.identity);item.element.volume=(hangout.volumes.get(item.identity)??100)/100;}}
+  function hoRemoveMedia(id){const item=hangout.media.get(id);if(!item)return;try{item.track.detach(item.element);}catch(_){}item.element.remove();item.card?.remove();hangout.media.delete(id);}
+  function hoAttachMedia(track,pub,p){
+    if(!track||!pub||!p||blocked.has(p.identity)||p.isLocal&&track.kind==='audio')return;
+    const id=pub.trackSid;if(hangout.media.has(id))return;
+    const element=track.attach();element.autoplay=true;const item={track,element,identity:p.identity,kind:track.kind,card:null};hangout.media.set(id,item);
+    if(track.kind==='audio'){hangout.audioBin.append(element);hoAudioState();return;}
+    element.playsInline=true;element.muted=true;
+    const card=document.createElement('article');card.className='ho-stream';const name=document.createElement('div');name.className='ho-stream-title';name.textContent=`${hoName(p)} · ${pub.source===hangout.sdk.Track.Source.ScreenShare?'screen':'camera'}`;const watch=document.createElement('button');watch.type='button';watch.className='vent-action';watch.textContent=p.isLocal?'Hide preview':'Watch';element.hidden=!p.isLocal;watch.onclick=()=>{element.hidden=!element.hidden;watch.textContent=element.hidden?'Watch':'Hide preview';full.hidden=element.hidden;};const full=document.createElement('button');full.type='button';full.className='vent-action';full.textContent='Fullscreen';full.hidden=element.hidden;full.onclick=()=>{if(element.requestFullscreen)element.requestFullscreen().catch(()=>hoNotice('Fullscreen is unavailable.'));else if(element.webkitEnterFullscreen)element.webkitEnterFullscreen();};card.append(name,watch,element,full);item.card=card;hoRenderStreams();
+  }
+  function hoRenderStreams(){const box=hoPanel()?.querySelector('[data-ho-streams]');if(!box)return;const cards=[...hangout.media.values()].filter(m=>m.card&&!blocked.has(m.identity)).map(m=>m.card);for(const old of [...box.children])if(!cards.includes(old))old.remove();for(const card of cards)if(card.parentNode!==box)box.append(card);box.hidden=!cards.length;}
+  function hoSyncMedia(){for(const p of hoParticipants())for(const pub of p.trackPublications.values())if(pub.track)hoAttachMedia(pub.track,pub,p);for(const [id,m] of hangout.media)if(blocked.has(m.identity))hoRemoveMedia(id);hoAudioState();hoRenderStreams();}
+  function hoRenderChat(){const log=hoPanel()?.querySelector('[data-ho-chat]');if(!log)return;log.replaceChildren();for(const m of hangout.chat.filter(m=>!blocked.has(m.id))){const line=document.createElement('div');line.className='ho-chat-line';const b=document.createElement('b');b.textContent=m.name;const t=document.createElement('span');t.textContent=m.text;line.append(b,t);log.append(line);}log.scrollTop=log.scrollHeight;}
+  function hoAddChat(p,text){if(!p||blocked.has(p.identity)||typeof text!=='string'||!text.trim()||text.length>500)return;hangout.chat.push({id:p.identity,name:hoName(p),text:text.trim()});if(hangout.chat.length>100)hangout.chat.shift();hoRenderChat();}
+  async function leaveHangout(message='Disconnected.'){hangout.epoch++;const r=hangout.room;hangout.room=null;hangout.joining=false;hangout.busy=false;hangout.userId=null;hangout.deaf=false;hangout.ptt=false;hangout.pttHeld=false;clearInterval(hangout.timer);hangout.timer=null;for(const id of [...hangout.media.keys()])hoRemoveMedia(id);hangout.chat=[];hangout.incoming.clear();if(r)try{await r.disconnect(true);}catch(_){}hoNotice(message);hoRenderPeople();hoRenderStreams();hoRenderChat();}
+  async function joinHangout(){
+    if(!session||!profile)return focusLogin();if(banned)return hoNotice('Your room access is suspended.');if(hangout.room||hangout.joining)return;
+    const userId=session.user.id,epoch=++hangout.epoch;hangout.joining=true;hangout.userId=userId;hoNotice('Connecting to the global room…');hoRenderControls();
+    try{
+      const [sdk,credentials]=await Promise.all([hangoutSdk(),hangoutRequest('join')]);if(epoch!==hangout.epoch||session?.user.id!==userId)return;
+      hangout.sdk=sdk;const r=new sdk.Room({adaptiveStream:true,dynacast:true});hangout.room=r;const E=sdk.RoomEvent;const valid=()=>hangout.room===r&&hangout.epoch===epoch;
+      r.on(E.TrackSubscribed,(track,pub,p)=>{if(valid()){hoAttachMedia(track,pub,p);hoRenderPeople();}}).on(E.TrackUnsubscribed,(track,pub)=>{if(valid()){hoRemoveMedia(pub.trackSid);hoRenderStreams();}})
+        .on(E.LocalTrackPublished,(pub,p)=>{if(valid()){hoAttachMedia(pub.track,pub,p||r.localParticipant);hoRenderPeople();}}).on(E.LocalTrackUnpublished,pub=>{if(valid()){hoRemoveMedia(pub.trackSid);hoRenderStreams();hoRenderPeople();}})
+        .on(E.ParticipantConnected,()=>{if(valid())hoRenderPeople();}).on(E.ParticipantDisconnected,p=>{if(valid()){for(const [id,m] of hangout.media)if(m.identity===p.identity)hoRemoveMedia(id);hoRenderPeople();hoRenderStreams();}})
+        .on(E.TrackMuted,()=>{if(valid())hoRenderPeople();}).on(E.TrackUnmuted,()=>{if(valid())hoRenderPeople();})
+        .on(E.ActiveSpeakersChanged,()=>{if(valid()){const people=hoParticipants();for(const row of hoPanel()?.querySelectorAll('.ho-person')||[])row.classList.toggle('ho-speaking',Boolean(people.find(p=>p.identity===row.dataset.identity)?.isSpeaking));}})
+        .on(E.ParticipantPermissionsChanged,()=>{if(valid()){if(!hoMicAllowed()){hangout.ptt=false;hangout.pttHeld=false;}hoRenderPeople();}})
+        .on(E.DataReceived,(bytes,p,_kind,topic)=>{if(!valid()||topic!=='hangout-chat'||!p||bytes.length>2200)return;const now=Date.now();if(now-(hangout.incoming.get(p.identity)||0)<400)return;hangout.incoming.set(p.identity,now);try{hoAddChat(p,new TextDecoder().decode(bytes));}catch(_){}})
+        .on(E.Reconnecting,()=>{if(valid())hoNotice('Reconnecting…');}).on(E.Reconnected,()=>{if(valid()){hoNotice('Connected.');hoSyncMedia();hoRenderPeople();}})
+        .on(E.Disconnected,()=>{if(valid())leaveHangout('Disconnected from da hangout.');});
+      await r.connect(credentials.url,credentials.token);if(!valid()){await r.disconnect(true);return;}
+      hangout.joining=false;hoSyncMedia();hoRenderPeople();hoNotice('Connected. Your microphone and camera are off.');try{await r.startAudio();}catch(_){hoNotice('Connected. Press Enable audio if you cannot hear anyone.');}
+      hangout.timer=setInterval(async()=>{if(!valid())return;try{await hangoutRequest('check');}catch(e){if(valid())leaveHangout(e.message);}},60000);
+    }catch(e){if(epoch===hangout.epoch)await leaveHangout(e.message||'Could not join the room.');}
+  }
+  async function hoAction(action){
+    if(action==='join')return joinHangout();if(action==='leave')return leaveHangout();const r=hangout.room;if(!r||hangout.joining||hangout.busy)return;const p=r.localParticipant;hangout.busy=true;hoRenderControls();
+    try{
+      if(action==='mic'&&!hangout.deaf&&!hangout.ptt&&hoMicAllowed())await p.setMicrophoneEnabled(!p.isMicrophoneEnabled);
+      if(action==='cam')await p.setCameraEnabled(!p.isCameraEnabled);
+      if(action==='screen'){if(!p.isScreenShareEnabled&&!navigator.mediaDevices?.getDisplayMedia)throw new Error('Screen sharing is unavailable in this browser. Try desktop Chrome or Edge.');await p.setScreenShareEnabled(!p.isScreenShareEnabled,{audio:true});}
+      if(action==='deaf'){hangout.deaf=!hangout.deaf;hoAudioState();if(hangout.deaf){hangout.pttHeld=false;await p.setMicrophoneEnabled(false);}}
+      if(action==='ptt'){hangout.ptt=!hangout.ptt;hangout.pttHeld=false;await p.setMicrophoneEnabled(false);}
+      if(action==='audio')await r.startAudio();
+      hoNotice('Connected.');
+    }catch(e){hoNotice(e.message||'Could not change that setting.');}finally{if(hangout.room===r){hangout.busy=false;hoSyncMedia();hoRenderPeople();}}
+  }
+  async function hoPush(pressed){const r=hangout.room;if(!r||!hangout.ptt||hangout.deaf||!hoMicAllowed()||hangout.pttHeld===pressed)return;hangout.pttHeld=pressed;try{await r.localParticipant.setMicrophoneEnabled(pressed);if(hangout.room===r&&!hangout.pttHeld&&r.localParticipant.isMicrophoneEnabled)await r.localParticipant.setMicrophoneEnabled(false);}catch(e){hoNotice(e.message);}}
+  document.addEventListener('keydown',e=>{if(e.code==='Space'&&hangout.ptt&&hoPanel()&&!e.repeat&&!e.target.closest?.('input,textarea,button,select,[contenteditable]')){e.preventDefault();hoPush(true);}});
+  document.addEventListener('keyup',e=>{if(e.code==='Space'&&hangout.pttHeld){e.preventDefault();hoPush(false);}});window.addEventListener('blur',()=>hoPush(false));document.addEventListener('visibilitychange',()=>{if(document.hidden)hoPush(false);});
+  function renderHangout(){
+    if(!session)return focusLogin();if(banned)return ventMessage('Your room access is suspended.');currentView={type:'hangout'};
+    content().innerHTML=`<section data-hangout><div class="vent-board-head"><h2>da hangout</h2><span data-ho-connection></span></div><p class="vent-meta">One global room. Everyone on punkch4t can join. Your mic, camera and screen stay off until you turn them on.</p><div class="ho-controls">${[['join','Join da hangout'],['mic','Unmute mic'],['deaf','Deafen'],['cam','Camera'],['screen','Share screen'],['ptt','Push to talk'],['audio','Enable audio'],['leave','Disconnect']].map(([key,label])=>`<button class="vent-action" type="button" data-ho-action="${key}">${label}</button>`).join('')}</div><p class="vent-meta" data-ho-notice role="status"></p><button type="button" class="vent-action" data-ho-ptt-key hidden>Hold to talk (or Space)</button><div class="ho-layout"><section><h3>Who's here</h3><div data-ho-people class="ho-people"></div><div data-ho-streams class="ho-streams" hidden></div></section><section class="ho-chat"><h3>Room chat</h3><p class="vent-meta">Live only. No chat history.</p><div class="ho-chat-log" data-ho-chat role="log" aria-live="polite"></div><form data-ho-chat-form><input name="message" placeholder="Say something…" aria-label="Chat message" maxlength="500" required><button type="submit">Send</button></form></section></div><p class="vent-meta">Don't share private information on mic, camera or screen. Use headphones to avoid echo.</p></section>`;
+    const panel=hoPanel();for(const b of panel.querySelectorAll('[data-ho-action]'))b.onclick=()=>hoAction(b.dataset.hoAction);
+    const talk=panel.querySelector('[data-ho-ptt-key]');talk.onpointerdown=e=>{e.preventDefault();talk.setPointerCapture(e.pointerId);hoPush(true);};for(const event of ['pointerup','pointercancel','lostpointercapture'])talk.addEventListener(event,()=>hoPush(false));
+    panel.querySelector('[data-ho-chat-form]').onsubmit=async e=>{e.preventDefault();const r=hangout.room;if(!r||hangout.joining)return;const input=e.currentTarget.elements.message,text=input.value.trim();if(!text||Date.now()-hangout.lastMessage<700)return;hangout.lastMessage=Date.now();try{await r.localParticipant.publishData(new TextEncoder().encode(text),{reliable:true,topic:'hangout-chat'});if(hangout.room===r){hoAddChat(r.localParticipant,text);if(input.value.trim()===text)input.value='';}}catch(err){hoNotice(err.message||'Could not send message.');}};
+    hoNotice(hangout.notice);hoRenderPeople();hoRenderStreams();hoRenderChat();status('Ready');
+  }
   const imageTypes = {'image/jpeg':'jpg','image/png':'png','image/gif':'gif','image/webp':'webp'};
   const imageInput = (name='image', label='Image or GIF (optional, max 5 MB)') => `<label class="vent-image-field">${label}<input type="file" name="${name}" accept="image/jpeg,image/png,image/gif,image/webp"><small>Images are public. Don't upload private photos.</small></label>`;
   const imageUrl = path => path && /^[0-9a-f-]{36}\/[0-9a-f-]{36}\.(jpg|png|gif|webp)$/.test(path) ? db.storage.from('punkch4t-images').getPublicUrl(path).data.publicUrl : '';
@@ -44,6 +153,7 @@
     const [b,bl]=await Promise.all([db.from('vent_bans').select('user_id').eq('user_id',session.user.id).maybeSingle(),db.from('vent_blocks').select('blocked_id').eq('user_id',session.user.id)]);
     if(b.error||bl.error)throw b.error||bl.error;
     banned=Boolean(b.data); blocked=new Set(bl.data.map(x=>x.blocked_id));
+    if(hangout.room){hoSyncMedia();hoRenderPeople();hoRenderChat();}
   }
   const fakeEmail = username => `${username.trim().toLowerCase()}@vent.maybelinesdiary.com`;
   const legacyEmail = email => /@vent\.maybelinesdiary\.com$/i.test(email);
@@ -299,6 +409,8 @@
       notifyWelcome(session.user, profile.username);
     }
     await loadCommunityState();
+    if(hangout.userId&&(!session||session.user.id!==hangout.userId||banned))await leaveHangout('Your room access ended.');
+    else if(hangout.room)hoSyncMedia();
     document.getElementById('ventAuth').hidden = Boolean(session) && !recovering;
     document.getElementById('ventLogoutBtn').hidden = !session;
     document.getElementById('ventModerateBtn').hidden = !staff();
@@ -731,7 +843,7 @@
     content().querySelectorAll('[data-unblock]').forEach(b=>b.onclick=async()=>{const r=await db.from('vent_blocks').delete().eq('user_id',session.user.id).eq('blocked_id',b.dataset.unblock);if(r.error)return ventMessage(r.error.message);await loadCommunityState();renderBlockedUsers();});
   }
 
-  async function refreshCurrent() { if(currentView.type==='ownerBoards')return owner()?undefined:renderHome();if(currentView.type==='ownerLog')return owner()?renderOwnerLog():renderHome(); if(currentView.type==='profileEdit'){if(session?.user.id===currentView.userId)return;return renderHome();} if(currentView.type==='blocked')return renderBlockedUsers();if(currentView.type==='bookmarks')return renderBookmarks();if(currentView.type==='adminUsers')return renderAdminUsers(currentView.query);if(currentView.type==='thread')return renderThread(currentView.postId);if(currentView.type==='category')return renderCategory(currentView.categoryId,currentView.query);if(currentView.type==='profile')return renderProfile(currentView.userId);if(currentView.type==='friends')return renderFriends();if(currentView.type==='messages')return renderMessages();if(currentView.type==='conversation')return renderConversation(currentView.userId);if(currentView.type==='moderation')return renderModeration();return renderHome(); }
+  async function refreshCurrent() { if(currentView.type==='hangout'){if(!session||banned)return renderHome();hoSyncMedia();hoRenderPeople();return;}if(currentView.type==='ownerBoards')return owner()?undefined:renderHome();if(currentView.type==='ownerLog')return owner()?renderOwnerLog():renderHome(); if(currentView.type==='profileEdit'){if(session?.user.id===currentView.userId)return;return renderHome();} if(currentView.type==='blocked')return renderBlockedUsers();if(currentView.type==='bookmarks')return renderBookmarks();if(currentView.type==='adminUsers')return renderAdminUsers(currentView.query);if(currentView.type==='thread')return renderThread(currentView.postId);if(currentView.type==='category')return renderCategory(currentView.categoryId,currentView.query);if(currentView.type==='profile')return renderProfile(currentView.userId);if(currentView.type==='friends')return renderFriends();if(currentView.type==='messages')return renderMessages();if(currentView.type==='conversation')return renderConversation(currentView.userId);if(currentView.type==='moderation')return renderModeration();return renderHome(); }
 
   async function start() {
     if(started)return; started=true; content().hidden=false;
@@ -795,6 +907,29 @@
   document.head.append(authStyle);
   const threadStyle = document.createElement('style');
   threadStyle.textContent = `
+    [data-hangout] .ho-controls { display:flex; flex-wrap:wrap; gap:7px; margin:14px 0; }
+    [data-hangout] .ho-layout { display:grid; grid-template-columns:minmax(0,1.45fr) minmax(0,1fr); gap:16px; margin-top:14px; }
+    [data-hangout] h3 { font-size:15px; margin:0 0 10px; }
+    [data-hangout] .ho-person { display:flex; flex-wrap:wrap; align-items:center; gap:8px; border:1px solid #68405a; padding:10px; margin-bottom:6px; background:#281a29; }
+    [data-hangout] .ho-person.ho-speaking { border-color:#ff4baa; box-shadow:inset 3px 0 #ff4baa; }
+    [data-hangout] .ho-person.ho-speaking .vent-avatar { outline:2px solid #ff4baa; }
+    [data-hangout] .ho-person-info { flex:1; min-width:80px; overflow-wrap:anywhere; }
+    [data-hangout] .ho-volume { max-width:88px; font-size:10px; }
+    [data-hangout] .ho-volume input { width:85px; accent-color:#ff4baa; padding:0; }
+    [data-hangout] .ho-stream { border:1px solid #75425e; background:#170e19; padding:8px; margin-top:10px; }
+    [data-hangout] .ho-stream-title { font-size:12px; margin-bottom:6px; }
+    [data-hangout] .ho-stream video { width:100%; max-height:340px; object-fit:contain; background:#100910; margin:6px 0; }
+    [data-hangout] .ho-chat { border:1px solid #75425e; padding:12px; min-width:0; }
+    [data-hangout] .ho-chat-log { height:230px; overflow:auto; overflow-wrap:anywhere; }
+    [data-hangout] .ho-chat-line { display:grid; gap:3px; margin:8px 0; font-size:13px; }
+    [data-hangout] .ho-chat-line b { color:#ff9ed5; font-size:12px; }
+    [data-hangout] [data-ho-chat-form] { display:flex; gap:5px; }
+    [data-hangout] [data-ho-chat-form] input { flex:1; min-width:0; }
+    [data-hangout] [data-ho-ptt-key] { touch-action:none; }
+    #hoDock { position:fixed; bottom:12px; right:12px; z-index:2147483645; display:flex; flex-wrap:wrap; align-items:center; gap:6px; max-width:calc(100vw - 24px); border:1px solid #ff4baa; background:#211622; padding:8px; color:#f5eaf2; }
+    #hoDock button { border:1px solid #8e4a77; background:#47223c; color:#f5eaf2; padding:7px 9px; border-radius:0; font-size:12px; }
+    #hoDock [data-ho-dock] { color:#ff9ed5; }
+    @media(max-width:650px){[data-hangout] .ho-layout{grid-template-columns:minmax(0,1fr)}}
     #ventSearchInput::-webkit-search-cancel-button { -webkit-appearance:none; appearance:none; width:12px; height:12px; cursor:pointer; background:center/contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 2l8 8M10 2L2 10' stroke='%23ff4baa' stroke-width='2.5' fill='none'/%3E%3C/svg%3E"); }
     #ventComposer, #ventComposer input, #ventComposer textarea, #ventComposer select, #ventComposer button, #ventComposer input::file-selector-button { border-radius:0; }
     #ventForum .vent-chan-thread { display:block; }
@@ -898,6 +1033,12 @@
   const bookmarksButton=document.createElement('button');bookmarksButton.type='button';bookmarksButton.textContent='Bookmarks';bookmarksButton.onclick=renderBookmarks;
   document.getElementById('ventProfileBtn').after(bookmarksButton);
   const blockedButton=document.createElement('button');blockedButton.type='button';blockedButton.textContent='Blocked users';blockedButton.onclick=renderBlockedUsers;bookmarksButton.after(blockedButton);
+  const hangoutButton=document.createElement('button');hangoutButton.type='button';hangoutButton.textContent='da hangout';hangoutButton.onclick=renderHangout;document.getElementById('ventMessagesBtn').after(hangoutButton);
+  hangout.audioBin=document.createElement('div');hangout.audioBin.hidden=true;document.body.append(hangout.audioBin);
+  hangout.dock=document.createElement('div');hangout.dock.id='hoDock';hangout.dock.hidden=true;hangout.dock.innerHTML='<button type="button" data-ho-dock>da hangout</button><button type="button" data-ho-dock-mic>Unmute mic</button><button type="button" data-ho-dock-leave>Disconnect</button>';document.body.append(hangout.dock);
+  hangout.dock.querySelector('[data-ho-dock]').onclick=()=>{const launcher=document.querySelector('[data-open-window="ivent"]');if(launcher)launcher.click();renderHangout();};
+  hangout.dock.querySelector('[data-ho-dock-mic]').onclick=()=>hoAction('mic');hangout.dock.querySelector('[data-ho-dock-leave]').onclick=()=>leaveHangout();
+  window.addEventListener('pagehide',()=>{if(hangout.room)hangout.room.disconnect(true);});
   document.getElementById('ventModerateBtn').firstChild.textContent='Admin ';
   document.getElementById('ventComposerCancel').addEventListener('click',()=>document.getElementById('ventComposer').close());
   document.getElementById('ventHomeBtn').addEventListener('click',()=>{clearUnread('forum');renderHome();});
@@ -907,7 +1048,7 @@
   document.getElementById('ventFriendsBtn').addEventListener('click',()=>{clearUnread('friends');renderFriends();});
   document.getElementById('ventMessagesBtn').addEventListener('click',()=>{clearUnread('messages');renderMessages();});
   document.getElementById('ventModerateBtn').addEventListener('click',()=>{clearUnread('moderation');renderModeration();});
-  document.getElementById('ventLogoutBtn').addEventListener('click',async()=>{const result=await db.auth.signOut();if(!result.error)activity('Logged out','You have signed out of punkch4t.');});
+  document.getElementById('ventLogoutBtn').addEventListener('click',async()=>{if(hangout.room||hangout.joining)await leaveHangout();const result=await db.auth.signOut();if(!result.error)activity('Logged out','You have signed out of punkch4t.');});
   document.getElementById('ventSearchForm').addEventListener('submit',async event=>{event.preventDefault();const query=document.getElementById('ventSearchInput').value.trim();if(!query||!categories[0])return renderHome();renderCategory(null,query);});
   window.initVent=start;
   updateUnread();
