@@ -307,11 +307,16 @@
   }
 
   async function loadCategories() {
-    const result = await db.from('categories').select('*').order('sort_order');
+    const result = await db.from('categories').select('*').order('sort_order').order('id');
     if (result.error) throw result.error;
     categories = result.data;
+    syncCategoryOptions();
+  }
+  function syncCategoryOptions() {
     const select = document.querySelector('#ventPostForm select[name="category"]');
+    const selected = select.value;
     select.replaceChildren(...categories.map(category => { const option = document.createElement('option'); option.value = category.id; option.textContent = category.name; return option; }));
+    if(categories.some(category=>String(category.id)===selected))select.value=selected;
   }
 
   async function renderHome() {
@@ -643,20 +648,63 @@
     });
   }
 
-  async function renderOwnerBoards(focusBoard=null){
+  async function renderOwnerBoards(focusBoard=null, {preserve=false, skipId=null}={}){
     if(!owner())return;const view={type:'ownerBoards'};currentView=view;
-    try{await loadCategories();}catch(error){return showError(error);}
+    if(!preserve){try{await loadCategories();}catch(error){if(currentView===view)return showError(error);return;}}
     if(currentView!==view||!owner())return;
+    const scrollBox=content().closest('.window-body');
+    const scrollTop=scrollBox?.scrollTop??0;
+    const drafts=new Map();
+    const active=document.activeElement;
+    const activeForm=active?.closest('[data-board-id]');
+    const activeId=activeForm?.dataset.boardId;
+    const activeName=active?.name;
+    const activeSelection=active?.selectionStart;
+    const activeSelectionEnd=active?.selectionEnd;
+    if(preserve)for(const form of content().querySelectorAll('[data-board-id]')){
+      if(form.dataset.boardId===skipId)continue;
+      const fields=[...form.querySelectorAll('input,textarea')].filter(field=>field.value!==field.defaultValue);
+      if(fields.length)drafts.set(form.dataset.boardId,fields.map(field=>[field.name,field.value]));
+    }
     const fields=board=>`<label>Board name<input name="name" required maxlength="60" value="${esc(board?.name||'')}"></label><label>Description<textarea name="description" maxlength="300">${esc(board?.description||'')}</textarea></label><label>Order<input type="number" name="sort" required step="1" min="-100000" max="100000" value="${board?.sort_order??categories.length*10}"></label>`;
-    content().innerHTML=`<div class="vent-board-head"><button class="vent-action" type="button" data-board-index>‹ Forum Index</button><h2>Edit boards</h2><button class="vent-action" type="button" data-owner-back>Owner panel</button></div><p class="vent-meta">Lower order numbers appear first. Only empty boards can be removed.</p><div class="vent-social-list"><form class="vent-report vent-owner-form" data-board-id=""><h3>Add a board</h3>${fields(null)}<button class="vent-action" type="submit">Create board</button></form>${categories.map(b=>`<form class="vent-report vent-owner-form" data-board-id="${b.id}"><h3>${esc(b.name)}</h3>${fields(b)}<div class="vent-thread-tools"><button class="vent-action" type="submit">Save board</button><button class="vent-action" type="button" data-remove-board="${b.id}">Delete empty board</button></div></form>`).join('')}</div>`;
+    content().innerHTML=`<div class="vent-board-head"><button class="vent-action" type="button" data-board-index>‹ Forum Index</button><h2>Edit boards</h2><button class="vent-action" type="button" data-owner-back>Owner panel</button></div><p class="vent-meta">Lower order numbers appear first. Only empty boards can be removed. Save each board when you're ready.</p><p class="vent-meta" data-board-feedback role="status" aria-live="polite" hidden></p><div class="vent-social-list"><form class="vent-report vent-owner-form" data-board-id=""><h3>Add a board</h3>${fields(null)}<button class="vent-action" type="submit">Create board</button></form>${categories.map(b=>`<form class="vent-report vent-owner-form" data-board-id="${b.id}"><h3>${esc(b.name)}</h3>${fields(b)}<div class="vent-thread-tools"><button class="vent-action" type="submit">Save board</button><button class="vent-action" type="button" data-remove-board="${b.id}">Delete empty board</button><span class="vent-meta" data-board-saved role="status"></span></div></form>`).join('')}</div><div class="vent-board-head"><button class="vent-action" type="button" data-board-done>Done · Forum Index</button></div>`;
+    const forms=[...content().querySelectorAll('[data-board-id]')];
+    for(const form of forms)for(const [name,value] of drafts.get(form.dataset.boardId)||[])form.elements.namedItem(name).value=value;
     content().querySelector('[data-owner-back]').onclick=renderModeration;
     content().querySelector('[data-board-index]').onclick=renderHome;
+    content().querySelector('[data-board-done]').onclick=renderHome;
     if(focusBoard==='new')content().querySelector('[data-board-id=""] input[name="name"]')?.focus();
-    content().querySelectorAll('[data-board-id]').forEach(form=>form.onsubmit=async e=>{
-      e.preventDefault();if(!owner())return;const button=form.querySelector('[type=submit]');if(button.disabled)return;button.disabled=true;
-      try{const r=await db.rpc('vent_save_board',{board_id:form.dataset.boardId?Number(form.dataset.boardId):null,board_name:form.elements.namedItem('name').value,board_description:form.elements.namedItem('description').value,board_order:Number(form.elements.namedItem('sort').value)});if(r.error)throw r.error;activity(form.dataset.boardId?'Board updated':'Board created','Your Forum Index has been updated.');await renderHome();}catch(error){await ventMessage(error.message,'Could not save board');}finally{button.disabled=false;}
+    if(preserve){
+      const field=activeName&&forms.find(form=>form.dataset.boardId===activeId)?.elements.namedItem(activeName);
+      if(field){field.focus({preventScroll:true});if(activeSelection!==null&&activeSelection!==undefined)field.setSelectionRange(activeSelection,activeSelectionEnd);}
+      if(scrollBox)scrollBox.scrollTop=scrollTop;
+    }
+    let busy=false;
+    const lock=(locked,form)=>{busy=locked;for(const row of forms)for(const button of row.querySelectorAll('button'))button.disabled=locked;for(const field of form.querySelectorAll('input,textarea'))field.readOnly=locked;};
+    const feedback=(message,id)=>{
+      const box=content().querySelector('[data-board-feedback]');if(box){box.textContent=message;box.hidden=false;}
+      const row=[...content().querySelectorAll('[data-board-id]')].find(form=>form.dataset.boardId===String(id));
+      const saved=row?.querySelector('[data-board-saved]');if(saved)saved.textContent='Saved';
+      status(message);
+    };
+    const sortBoards=()=>categories.sort((a,b)=>a.sort_order-b.sort_order||Number(a.id)-Number(b.id));
+    forms.forEach(form=>form.addEventListener('input',()=>{const saved=form.querySelector('[data-board-saved]');if(saved)saved.textContent='';}));
+    forms.forEach(form=>form.onsubmit=async e=>{
+      e.preventDefault();if(!owner()||busy||currentView!==view)return;
+      const id=form.dataset.boardId;const name=form.elements.namedItem('name').value.trim();const description=form.elements.namedItem('description').value;const order=Number(form.elements.namedItem('sort').value);
+      lock(true,form);
+      try{
+        const r=await db.rpc('vent_save_board',{board_id:id?Number(id):null,board_name:name,board_description:description,board_order:order});if(r.error)throw r.error;
+        const savedId=r.data, existing=categories.find(board=>String(board.id)===String(savedId));
+        if(existing)Object.assign(existing,{name,description,sort_order:order});else categories.push({id:savedId,name,description,sort_order:order});
+        sortBoards();syncCategoryOptions();activity(id?'Board updated':'Board created','Your Forum Index has been updated.');
+        if(currentView===view&&owner()){await renderOwnerBoards(null,{preserve:true,skipId:id});if(currentView.type==='ownerBoards'&&owner())feedback(`${name} ${id?'saved':'created'}.`,savedId);}
+      }catch(error){await ventMessage(error.message,'Could not save board');}finally{lock(false,form);}
     });
-    content().querySelectorAll('[data-remove-board]').forEach(button=>button.onclick=async()=>{if(!owner()||!await ventConfirm('Delete this empty board?'))return;const r=await db.rpc('vent_remove_board',{board_id:Number(button.dataset.removeBoard)});if(r.error)return ventMessage(r.error.message);renderOwnerBoards();});
+    content().querySelectorAll('[data-remove-board]').forEach(button=>button.onclick=async()=>{
+      if(!owner()||busy||currentView!==view)return;const form=button.closest('form');const id=button.dataset.removeBoard;lock(true,form);
+      try{if(!await ventConfirm('Delete this empty board?')||currentView!==view||!owner())return;const r=await db.rpc('vent_remove_board',{board_id:Number(id)});if(r.error)throw r.error;categories=categories.filter(board=>String(board.id)!==id);syncCategoryOptions();if(currentView===view&&owner()){await renderOwnerBoards(null,{preserve:true,skipId:id});if(currentView.type==='ownerBoards'&&owner())feedback('Board deleted.');}}catch(error){await ventMessage(error.message,'Could not delete board');}finally{lock(false,form);}
+    });
   }
 
   async function renderOwnerLog(){
@@ -683,7 +731,7 @@
     content().querySelectorAll('[data-unblock]').forEach(b=>b.onclick=async()=>{const r=await db.from('vent_blocks').delete().eq('user_id',session.user.id).eq('blocked_id',b.dataset.unblock);if(r.error)return ventMessage(r.error.message);await loadCommunityState();renderBlockedUsers();});
   }
 
-  async function refreshCurrent() { if(currentView.type==='ownerBoards')return owner()?renderOwnerBoards():renderHome();if(currentView.type==='ownerLog')return owner()?renderOwnerLog():renderHome(); if(currentView.type==='profileEdit'){if(session?.user.id===currentView.userId)return;return renderHome();} if(currentView.type==='blocked')return renderBlockedUsers();if(currentView.type==='bookmarks')return renderBookmarks();if(currentView.type==='adminUsers')return renderAdminUsers(currentView.query);if(currentView.type==='thread')return renderThread(currentView.postId);if(currentView.type==='category')return renderCategory(currentView.categoryId,currentView.query);if(currentView.type==='profile')return renderProfile(currentView.userId);if(currentView.type==='friends')return renderFriends();if(currentView.type==='messages')return renderMessages();if(currentView.type==='conversation')return renderConversation(currentView.userId);if(currentView.type==='moderation')return renderModeration();return renderHome(); }
+  async function refreshCurrent() { if(currentView.type==='ownerBoards')return owner()?undefined:renderHome();if(currentView.type==='ownerLog')return owner()?renderOwnerLog():renderHome(); if(currentView.type==='profileEdit'){if(session?.user.id===currentView.userId)return;return renderHome();} if(currentView.type==='blocked')return renderBlockedUsers();if(currentView.type==='bookmarks')return renderBookmarks();if(currentView.type==='adminUsers')return renderAdminUsers(currentView.query);if(currentView.type==='thread')return renderThread(currentView.postId);if(currentView.type==='category')return renderCategory(currentView.categoryId,currentView.query);if(currentView.type==='profile')return renderProfile(currentView.userId);if(currentView.type==='friends')return renderFriends();if(currentView.type==='messages')return renderMessages();if(currentView.type==='conversation')return renderConversation(currentView.userId);if(currentView.type==='moderation')return renderModeration();return renderHome(); }
 
   async function start() {
     if(started)return; started=true; content().hidden=false;
