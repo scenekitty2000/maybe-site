@@ -915,6 +915,33 @@
   document.head.append(authStyle);
   const threadStyle = document.createElement('style');
   threadStyle.textContent = `
+    /* Use the existing site photos instead of the checkerboard. Keep the
+       collage behind the interface and leave the banner unchanged. */
+    #ivent .window-body {
+      background-color:#201522;
+      background-image:
+        linear-gradient(110deg,#190d1bbd,#231226a6 46%,#1a0d1bc2),
+        url("assets/collage/IMG_4097.webp"),
+        url("assets/collage/IMG_2596.webp"),
+        url("assets/collage/marcy.webp"),
+        url("assets/collage/IMG_4090.webp"),
+        url("assets/collage/IMG_0819.webp"),
+        url("assets/collage/IMG_3024.webp"),
+        url("assets/collage/IMG_1216.webp"),
+        url("assets/collage/IMG_2847.webp");
+      background-size:100% 100%,36% auto,38% auto,24% auto,50% auto,45% auto,42% auto,35% auto,48% auto;
+      background-position:center,-4% 0%,98% -8%,97% 95%,53% 82%,0% 100%,22% 48%,100% 45%,49% 0%;
+      background-repeat:no-repeat;
+      background-attachment:scroll;
+    }
+    #ivent .vent-content { background:#20152280; }
+    #ivent .vent-status { background:#201522b8; }
+    @media(max-width:650px){
+      #ivent .window-body{
+        background-size:100% 100%,65% auto,64% auto,40% auto,82% auto,72% auto,75% auto,65% auto,78% auto;
+        background-position:center,-20% 0%,140% 4%,110% 98%,80% 78%,-35% 100%,-14% 48%,120% 44%,54% 22%;
+      }
+    }
     #ivent .vent-menu { gap:4px; padding:7px 0; align-items:center; background:transparent; border-bottom:1px solid #75425e; }
     #ivent .vent-menu button { color:#d9bfD2; background:transparent; border:1px solid transparent; border-radius:0; padding:9px 12px; font-size:13px; font-weight:600; }
     #ivent .vent-menu button:hover,#ivent .vent-menu button:focus-visible { color:#ffaad8; background:#45243b; outline:0; }
